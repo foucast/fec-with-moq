@@ -932,3 +932,22 @@ def test_group_tail_missing_with_a_known_length_is_counted():
     got = _run(r, src, [], eog, drop=drop, t_step=0.01)
     assert got == b"".join(p for g, o, p in src if (g, o) not in drop)
     assert sorted(r.lost) == sorted(drop) and r.stats["lost"] == len(drop)
+
+
+def test_ts_publisher_defaults_to_cubic():
+    # the TS publisher's picoquic bbr can stall without loss; --cc overrides,
+    # and every other connection keeps aiomoqt's default
+    import importlib.util
+    import sys
+    from types import SimpleNamespace as NS
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    sys.path[:0] = [os.path.join(root, "src"), os.path.join(root, "vendor", "aiomoqt")]
+    spec = importlib.util.spec_from_file_location("relay_fec", os.path.join(root, "scripts", "relay_fec.py"))
+    rf = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(rf)
+
+    assert rf.congestion_control(NS(role="pub", ts="avgen", cc=None))[0] == "cubic"
+    assert rf.congestion_control(NS(role="pub", ts="in.ts", cc="bbr"))[0] == "bbr"
+    assert rf.congestion_control(NS(role="pub", ts="in.ts", cc="newreno"))[0] == "newreno"
+    assert rf.congestion_control(NS(role="pub", ts="", cc=None))[0] is None
+    assert rf.congestion_control(NS(role="sub", cc=None))[0] is None

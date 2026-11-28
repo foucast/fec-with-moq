@@ -92,6 +92,24 @@ def _wt_datagram_publish() -> bool:
     return hasattr(_MOQTSessionMixin, "_wt_datagram_max_payload")
 
 
+def congestion_control(a):
+    """The picoquic congestion controller for this connection, and why: --cc if given; otherwise
+    cubic for an MPEG-TS publisher, whose picoquic BBR (aiomoqt's default) sometimes drops its
+    window to about 8 packets with no loss and stalls the feed for tens of seconds, which cubic
+    and newreno were not seen to do; otherwise None, aiomoqt's default (bbr).
+
+    Coarser than we'd like: aiopquic sets the controller only as the picoquic context's default
+    (picoquic_set_default_congestion_algorithm), so it covers every connection the process opens.
+    picoquic can also set it per connection (picoquic_set_congestion_algorithm), but neither
+    aiopquic nor aiomoqt exposes that. With it, cubic could go on the TS ingest connection alone
+    instead of on the whole process; worth asking upstream for."""
+    if getattr(a, "cc", None):
+        return a.cc, "set on the command line"
+    if a.role == "pub" and getattr(a, "ts", ""):
+        return "cubic", "default for a TS publisher; --cc bbr or newreno to change it"
+    return None, "aiomoqt's default, bbr"
+
+
 def client_for(a):
     r = parse_relay_url(a.relay)
     if not r.use_quic:
@@ -406,6 +424,7 @@ async def run_pub(a):
                           f"the group start; rate and PCR positions kept)"}[a.ts_psi_each_group]
         say(f"TS PAT/PMT copies at each group start: {how} "
             f"({psi_why}; on by default only where we write the mux, so a carried TS stays byte-identical)")
+        say(f"TS publisher congestion control: {a.cc} ({a.cc_why})")
         schedule = TsSchedule(block_objects=a.objects, rung_fracs=a.rungs,
                               nominal_rate_bps=a.ts_rate, pace=not live,
                               drop_until_rap="://" in ts_src, psi_each_group=a.ts_psi_each_group,
@@ -867,6 +886,7 @@ async def run_pub(a):
                              symbol_size=fsym.SYMBOL_SIZE, pace_repair=a.pace_repair,
                              prio_src=a.prio_src, prio_rep=a.prio_rep,
                              send_times=a.send_times, send_times_keep=a.send_times_keep,
+                             cc=a.cc,
                              sends_trimmed=trimmed[0],
                              sends={k: tuple(v) for k, v in sends.items()}), f)
         say(f"  send times recorded for {len(sends)} objects -> {a.out}/pub.sends.pkl"
@@ -1843,7 +1863,8 @@ def main():
         q.add_argument("--cc", default=None,
                        choices=["bbr", "bbr1", "cubic", "dcubic", "newreno", "fast", "prague"],
                        help="picoquic congestion controller for this connection (aiomoqt's "
-                            "congestion_control_algorithm; unset: aiomoqt's default, bbr)")
+                            "congestion_control_algorithm). Unset: cubic for a TS publisher (pub "
+                            "--ts; its bbr can stall without loss), aiomoqt's default bbr otherwise")
         q.add_argument("--debug", action="store_true")
 
     q = sp.add_parser("pub")
@@ -2034,6 +2055,7 @@ def main():
     a = p.parse_args()
     if a.role == "analyze":
         return run_analyze(a)
+    a.cc, a.cc_why = congestion_control(a)
     if a.role == "sub" and not 0 <= a.take <= len(a.rungs):
         p.error(f"--take must be 0..{len(a.rungs)}")
     if a.role == "sub" and getattr(a, "ts_out", "") == "-":

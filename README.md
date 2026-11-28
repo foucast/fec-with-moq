@@ -83,6 +83,7 @@ cmp out.ts test60.ts
 - `--source-mapping datagram` (source objects as datagrams, FEC + FETCH) gives the lowest lateness under random loss; `group` (a stream per group) is the choice for bursty loss with a long window.
 - A group's length reaches the subscriber from its `END_OF_GROUP` status object, or from a repair header. With neither, it asks the relay for the rest of the group rather than guessing where the group ended.
 - A publisher whose relay session dies stops and exits with status 4 (`SESSION-DEAD`) instead of queueing; `--keepalive` keeps a session up while it waits for the gate.
+- The TS publisher connects with picoquic's `cubic` congestion controller by default: with `bbr` (aiomoqt's default) its window could fall to a few packets without loss and stall the feed. `--cc bbr` or `--cc newreno` changes it. The setting applies to the whole process, not only the publisher's connection.
 
 Known issues, MPEG-TS (Nov 2026; fixes to follow):
 - When a group's last objects never arrive and nothing says how long the group was (its `END_OF_GROUP` copies lost with its tail), the subscriber FETCHes the rest of the group before moving on (`--ts-tail-wait`, `--no-ts-tail-probe` to turn it off). If the relay no longer holds the tail, the output is short and the run says so (`lost_tail_est`, `groups_tail_unknown`) rather than reporting 0 lost.
