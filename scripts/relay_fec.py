@@ -500,7 +500,8 @@ async def run_pub(a):
             from fecmoq.ts_moq import TsSourceTrack
             mapping = {"group": StreamMapping.PER_GROUP, "object": StreamMapping.PER_OBJECT,
                        "datagram": StreamMapping.DATAGRAM}[a.source_mapping]
-            src_cls = type("TsSrc", (TsSourceTrack,), {"mapping": mapping})
+            src_cls = type("TsSrc", (TsSourceTrack,),
+                           {"mapping": mapping, "EOG_COPIES": a.ts_eog_copies})
             def make():
                 return gated(src_cls, gate, sends)(session, **common)
             prio = a.prio_src
@@ -932,7 +933,8 @@ async def run_sub(a):
     if getattr(a, "ts_out", ""):
         from fecmoq.ts import TsOutput, TsReassembler
         reasm = TsReassembler(a.objects, window=a.ts_window, fetch=a.ts_fetch,
-                              fetch_wait=a.ts_fetch_wait, stride=fmoq.OBJECT_STRIDE)
+                              fetch_wait=a.ts_fetch_wait, stride=fmoq.OBJECT_STRIDE,
+                              tail_probe=a.ts_tail_probe, tail_wait=a.ts_tail_wait)
         tsout = TsOutput(a.ts_out)
 
     def make_cb(track):
@@ -1132,15 +1134,59 @@ async def run_sub(a):
         ts_task = None
         fetch_log = []
         if reasm is not None:
+            tail_log = []          # (t_mono, group, first object, outcome)
+            gap_groups = set()     # groups a FETCH answer could not cover in full
+            gap_reqs = set()       # and the FETCH request ids those gaps came on
+
             def on_fetch_obj(msg, size, now, request_id):
                 if getattr(msg, "end_of_range", None) is not None:
+                    gap_groups.add(msg.group_id)
                     return
                 if getattr(msg, "status", ObjectStatus.NORMAL) != ObjectStatus.NORMAL:
+                    # a status object in a FETCH answer: END_OF_GROUP gives the group's
+                    # length, which is exactly what a lost tail leaves unknown
+                    if getattr(msg, "status", None) in (ObjectStatus.END_OF_GROUP,
+                                                        ObjectStatus.END_OF_TRACK):
+                        reasm.end_of_group(msg.group_id, msg.object_id, time.monotonic())
                     return
                 reasm.add_source(msg.group_id, msg.object_id, bytes(msg.payload or b""),
                                  time.monotonic(), how="fetched")
-            session.on_fetch_object = on_fetch_obj
 
+            def on_fetch_gap(msg, *rest):
+                # an End of Range marker: the relay no longer holds part of the range
+                gap_groups.add(getattr(msg, "group_id", -1))
+                if rest and isinstance(rest[0], int):
+                    gap_reqs.add(rest[0])
+            session.on_fetch_object = on_fetch_obj
+            session.on_fetch_gap = on_fetch_gap
+
+            async def tail_probe(g, o0):
+                """FETCH the rest of group g (end object 0 = the whole end group), for a
+                group whose length nothing has told us -- its END_OF_GROUP copies and its
+                tail were all lost. The answer delivers what
+                the relay still holds and settles the group's length, so what cannot be
+                recovered is counted instead of going out unseen."""
+                t0 = time.monotonic()
+                try:
+                    msg = session.fetch(namespace=a.ns, track_name=a.source_track,
+                                        start_group=g, start_object=o0, end_group=g,
+                                        end_object=0, wait_response=False)
+                    ok = await session.await_fetch_done(msg.request_id,
+                                                        timeout=a.ts_tail_wait)
+                except Exception as exc:        # noqa: BLE001
+                    tail_log.append((t0, g, o0, repr(exc)))
+                    reasm.tail_probe_done(g, complete=False, t=time.monotonic())
+                    return
+                whole = bool(ok) and msg.request_id not in gap_reqs
+                reasm.tail_probe_done(g, complete=whole, t=time.monotonic())
+                tail_log.append((t0, g, o0, "whole" if whole else
+                                 ("gap" if ok else "unanswered")))
+                say(f"TS-TAIL-PROBE group={g} from={o0} "
+                    f"{'answered' if ok else 'unanswered'}{'' if whole else ' (incomplete)'}"
+                    f" in {1e3 * (time.monotonic() - t0):.0f} ms, group length "
+                    f"{reasm.group_len.get(g)}")
+
+            probes = []
             async def ts_pump():
                 while True:
                     reasm.poll(time.monotonic(), tsout.write)
@@ -1152,6 +1198,8 @@ async def run_sub(a):
                             fetch_log.append((time.monotonic(), g, o0, o1, "sent"))
                         except Exception as exc:     # noqa: BLE001
                             fetch_log.append((time.monotonic(), g, o0, o1, repr(exc)))
+                    for g, o0 in reasm.want_tail_probe():
+                        probes.append(asyncio.ensure_future(tail_probe(g, o0)))
                     await asyncio.sleep(0.005)
             ts_task = asyncio.ensure_future(ts_pump())
         # When (if ever) the session closes under us, against the data: a relay that drops
@@ -1199,6 +1247,8 @@ async def run_sub(a):
             status_task.cancel()
         if ts_task is not None:
             ts_task.cancel()
+            for t in probes:
+                t.cancel()
             reasm.poll(time.monotonic(), tsout.write, final=True)
             ends = [x for x in track_status if x[1] is not None]
             if ends:
@@ -1248,6 +1298,9 @@ async def run_sub(a):
                   hold_top=sorted(reasm.holds, key=lambda x: -x[2])[:10],
                   fetch=a.ts_fetch, fetch_wait_s=a.ts_fetch_wait, lost_ids=reasm.lost,
                   fetches=len(fetch_log), fetch_log=fetch_log, out=a.ts_out,
+                  tail_probe=a.ts_tail_probe, tail_wait_s=a.ts_tail_wait,
+                  tail_probe_log=tail_log, group_len_unknown=sorted(
+                      g for g in reasm.group_hi if g not in reasm.group_len),
                   track_status=track_status[-5:], track_status_n=len(track_status))
         # time to the first output bytes, from the first SUBSCRIBE (late-join measurements)
         t_sub = min((r["t_mono"] for r in sub_requests), default=None)
@@ -1258,9 +1311,12 @@ async def run_sub(a):
         say(f"TS-OUT {a.label} -> {a.ts_out}: objects {st['objects_out']} (direct {st['direct']}, "
             f"fec {st['fec']}, fetched {st['fetched']}), lost {st['lost']}"
             f"{' + ~%d never seen (output stopped at %s, track at %s)' % (st['lost_unseen_est'], st['truncated_at'], st['track_end']) if 'truncated_at' in st else ''}"
+            f"{' + ~%d in %d group tail(s) of unknown length' % (st['lost_tail_est'], st['groups_tail_unknown']) if st['groups_tail_unknown'] else ''}"
             f", late-dropped {st['late']}, "
             f"blocks {st['blocks_out']} (decoded {st['blocks_decoded']}), fetch requests "
-            f"{st['fetch_requests']}, groups skipped {st['groups_skipped']}, bytes {st['bytes_out']}, "
+            f"{st['fetch_requests']}, tail probes {st['tail_probes']} (short "
+            f"{st['tail_probes_short']}, unanswered {st['tail_probes_unanswered']}), "
+            f"groups skipped {st['groups_skipped']}, bytes {st['bytes_out']}, "
             f"object wait arrival->write p50/p99/p99.9/max {st['wait_p50_s']}/{st['wait_p99_s']}/"
             f"{st['wait_p999_s']}/{st['wait_max_s']} s; block hold max {st['max_hold_s']} s, worst "
             f"{[(g, q, round(h, 3)) for g, q, h in st['hold_top'][:3]]}")
@@ -1878,6 +1934,11 @@ def main():
                    help="repair object ids: the global repair index (default), or 0..n-1 per "
                         "rung per group with the global index in the payload (INDEXED form), so "
                         "a relay cache sees every rung's group start at object 0")
+    q.add_argument("--ts-eog-copies", type=int, default=3, metavar="N",
+                   help="--ts with datagram source: copies of each END_OF_GROUP status "
+                        "datagram, one block apart (default 3). 0 sends none, which leaves "
+                        "every group's length unknown -- how the subscriber's group-tail "
+                        "fallback is exercised on purpose")
     q.add_argument("--repair-eog", action="store_true",
                    help="mark each block's last repair object END_OF_GROUP (datagram bit 0x02), so "
                         "a relay cache knows the group is complete (no tail fetch upstream)")
@@ -1952,6 +2013,12 @@ def main():
     q.add_argument("--ts-fetch", action=argparse.BooleanOptionalAction, default=True,
                    help="--ts-out: FETCH what FEC could not repair, then wait --ts-fetch-wait")
     q.add_argument("--ts-fetch-wait", type=float, default=0.5, metavar="S")
+    q.add_argument("--ts-tail-probe", action=argparse.BooleanOptionalAction, default=True,
+                   help="--ts-out: before leaving a group whose length nothing has told us "
+                        "(its END_OF_GROUP copies and its tail both lost), FETCH the rest of "
+                        "the group -- one request to its end. Needs --ts-fetch")
+    q.add_argument("--ts-tail-wait", type=float, default=0.5, metavar="S",
+                   help="--ts-out: how long a tail probe may hold the output back")
     q.add_argument("--source-track", default=SOURCE_TRACK,
                    help="source track to subscribe: src, or sym for the mirror family")
 

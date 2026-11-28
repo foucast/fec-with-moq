@@ -839,3 +839,96 @@ def test_publisher_session_watchdog():
         loop.call_later(0.05, setattr, s2, "_close_err", (0, "gone"))
         return await asyncio.wait_for(rf.watch_session(s2, 1152, poll=0.01), 2)
     assert "gone" in asyncio.run(go())
+
+
+# ------------------------------------------------ the uncounted group tail
+
+def _tail_lost_run(r, src, eog, *, g_short, from_obj, serve=True, t_step=0.01):
+    """Group g_short loses every source object from from_obj on, and its END_OF_GROUP never
+    arrives (all its copies lost), so nothing tells the subscriber how long the group was.
+    `serve` is whether the relay still holds the tail for a FETCH. Returns the output."""
+    by_id = {(g, o): p for g, o, p in src}
+    out, t = [], 0.0
+    arrived = [x for x in src if not (x[0] == g_short and x[1] >= from_obj)]
+    seen = set()
+    for g, o, p in arrived:
+        t += t_step
+        if g not in seen:
+            seen.add(g)
+            # the publisher's END_OF_GROUP for the group before this one, as it goes out
+            # once the next group has started -- except for g_short, whose copies are lost
+            if g - 1 in eog and g - 1 != g_short:
+                r.end_of_group(g - 1, eog[g - 1], t)
+        r.add_source(g, o, p, t)
+        r.poll(t, out.append)
+        for fg, o0, o1 in r.want_fetch():
+            for oo in range(o0, o1):
+                if (fg, oo) in by_id:
+                    r.add_source(fg, oo, by_id[(fg, oo)], t, how="fetched")
+        for fg, o0 in r.want_tail_probe():
+            # one FETCH to the end of the group (end object 0), as the subscriber sends it
+            if serve:
+                for oo in range(o0, eog[fg]):
+                    r.add_source(fg, oo, by_id[(fg, oo)], t, how="fetched")
+            r.tail_probe_done(fg, complete=serve, t=t)
+            r.poll(t, out.append)
+    last = max(eog)
+    if last != g_short:
+        r.end_of_group(last, eog[last], t)       # the track's last group, at the TS end
+    r.poll(t + 5, out.append, final=True)
+    return b"".join(out)
+
+
+def test_group_tail_lost_whole_is_fetched_once_the_next_group_starts():
+    # the tail's source datagrams AND its repair are lost, and so is every
+    # END_OF_GROUP copy. Nothing says the group was longer, so before the fix the output
+    # went out short with lost=0. The tail probe asks the relay for the rest of the group.
+    data = synth_ts(groups=3, packets_per_group=60)
+    src, _rep, eog = _publish(data)
+    r = TsReassembler(4, window=0.02, fetch=True, fetch_wait=0.05, group_end_grace=0.01)
+    got = _tail_lost_run(r, src, eog, g_short=1, from_obj=4)
+    assert got == data                                  # byte-exact again
+    assert r.stats["lost"] == 0 and r.stats["tail_probes"] == 1
+    assert r.stats["fetched"] >= eog[1] - 4
+    assert r.group_len[1] == eog[1]                     # and the group's length is known
+
+
+def test_group_tail_the_relay_no_longer_holds_is_counted_not_dropped():
+    # the same loss, but the relay cannot serve the tail (evicted: an End of Range marker,
+    # or no answer at all). The output is short -- that cannot be helped -- but the run must
+    # not report nothing lost.
+    data = synth_ts(groups=3, packets_per_group=60)
+    src, _rep, eog = _publish(data)
+    r = TsReassembler(4, window=0.02, fetch=True, fetch_wait=0.05, group_end_grace=0.01)
+    got = _tail_lost_run(r, src, eog, g_short=1, from_obj=4, serve=False)
+    assert got == b"".join(p for g, o, p in src if not (g == 1 and o >= 4))
+    assert r.stats["tail_probes"] == 1 and r.stats["tail_probes_short"] == 1
+    assert r.stats["groups_tail_unknown"] == 1
+    assert r.stats["lost_tail_est"] >= eog[1] - 4       # counted, not silently dropped
+
+
+def test_group_tail_without_a_probe_is_short_but_still_counted():
+    # with the probe off the tail cannot be recovered, and the output is short -- as it was
+    # before this fix, when the run also reported lost=0 and said nothing about the hole.
+    # It is counted now.
+    data = synth_ts(groups=3, packets_per_group=60)
+    src, _rep, eog = _publish(data)
+    r = TsReassembler(4, window=0.02, fetch=True, fetch_wait=0.05, group_end_grace=0.01,
+                      tail_probe=False)
+    got = _tail_lost_run(r, src, eog, g_short=1, from_obj=4)
+    assert len(got) < len(data)
+    assert r.stats["lost"] == 0 and r.stats["tail_probes"] == 0
+    assert r.stats["groups_tail_unknown"] == 1 and r.stats["lost_tail_est"] > 0
+
+
+def test_group_tail_missing_with_a_known_length_is_counted():
+    # the group's END_OF_GROUP did arrive but its last block never did: the cursor leaves
+    # the group, and what the output never reached is counted exactly
+    data = synth_ts(groups=3, packets_per_group=60)
+    src, _rep, eog = _publish(data)
+    last = max(o for g, o, _ in src if g == 1)
+    drop = {(1, o) for o in range(last - last % 4, last + 1)}
+    r = TsReassembler(4, window=0.02, group_end_grace=0.01)
+    got = _run(r, src, [], eog, drop=drop, t_step=0.01)
+    assert got == b"".join(p for g, o, p in src if (g, o) not in drop)
+    assert sorted(r.lost) == sorted(drop) and r.stats["lost"] == len(drop)

@@ -187,7 +187,9 @@ class TsSourceTrack(SourceTrack):
     how many objects the group had. A lost status datagram leaves a subscriber without the
     group's length, and a lost tail of the group then goes unnoticed, so each END_OF_GROUP
     goes out EOG_COPIES times, one block apart (a loss burst rarely spans a block period).
-    A relay forwards or caches the same status object again; a subscriber reads it once."""
+    A relay forwards or caches the same status object again; a subscriber reads it once.
+    EOG_COPIES = 0 sends none, which is how the subscriber's group-tail fallback is exercised
+    (relay_fec.py pub --ts-eog-copies 0)."""
 
     EOG_COPIES = 3
 
@@ -227,7 +229,7 @@ class TsSourceTrack(SourceTrack):
                 if self.mapping == StreamMapping.DATAGRAM:
                     # the earlier groups' further copies, then this group's first
                     await send_eogs()
-                    if blk.ends_group and blk.objects:
+                    if blk.ends_group and blk.objects and self.EOG_COPIES >= 1:
                         await out.write(blk.group, blk.first_object + len(blk.objects), b"",
                                         extensions=EOG_ONLY)
                         if self.EOG_COPIES > 1:

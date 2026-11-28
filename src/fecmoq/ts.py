@@ -555,12 +555,17 @@ class TsReassembler:
     the block's object sizes); how many a group has, from its END_OF_GROUP (a stream per
     group closes with one; END_OF_TRACK for the last). A shorter block ends its group. When
     none of these says, a group is taken to have ended group_end_grace s after a later group
-    started with nothing of its next block in sight (so a group whose last block lost every
-    source object AND every repair symbol is not detectable as lost)."""
+    started with nothing of its next block in sight. A group whose tail lost every source
+    object AND every repair symbol says nothing about its own length, so that ending is a
+    guess: with fetch and tail_probe on, the rest of the group is FETCHed before the cursor
+    leaves it (end object 0 = the whole end group), which both delivers the tail and settles
+    the group's length. Whatever the output never reached is counted on the way out --
+    exactly where the length is known, else as an estimate (stats lost_tail_est)."""
 
     def __init__(self, block_objects: int, *, window: float = 0.5, fetch: bool = False,
                  fetch_wait: float = 0.5, stride: int = 256, codec: str | None = None,
-                 group_end_grace: float = 0.05):
+                 group_end_grace: float = 0.05, tail_probe: bool = True,
+                 tail_wait: float | None = None):
         self.n, self.window, self.fetch, self.fetch_wait = block_objects, window, fetch, fetch_wait
         # A group's last block can be full (block_objects objects), and a stream per object
         # carries no END_OF_GROUP: once a later group has started and nothing of the next block
@@ -572,7 +577,8 @@ class TsReassembler:
         self.newest_first: dict[tuple[int, int], float] = {}
         self.stats = dict(objects_out=0, direct=0, fec=0, fetched=0, lost=0, late=0,
                           blocks_out=0, blocks_decoded=0, blocks_with_loss=0, fetch_requests=0,
-                          groups_skipped=0, bytes_out=0)
+                          groups_skipped=0, bytes_out=0, tail_probes=0, tail_probes_short=0,
+                          tail_probes_unanswered=0, lost_tail_est=0, groups_tail_unknown=0)
         self.lost: list[tuple[int, int]] = []    # (group, object) skipped
         self._fetch_q: list[tuple[int, int, int]] = []   # (group, first object, end object excl.)
         self.max_hold_s = 0.0
@@ -586,6 +592,13 @@ class TsReassembler:
         self.group_hi: dict[int, int] = {}       # group -> object ids released or counted, below
         self.start_group: int | None = None
         self._tail_lost: set[tuple[int, int]] = set()
+        # A group whose length is still unknown when the cursor is about to leave it: ask
+        # the relay for the rest of the group once.
+        self.tail_probe = tail_probe
+        self.tail_wait = fetch_wait if tail_wait is None else tail_wait
+        self._tail_probe: dict[int, list] = {}   # group -> [issued t, answered: bool|None]
+        self._tail_q: list[tuple[int, int]] = []  # (group, first object) probes to send
+        self._tail_counted: set[int] = set()     # groups whose tail has been accounted for
 
     # -- input -------------------------------------------------------------
     def _blk(self, key, t) -> _RxBlock:
@@ -691,6 +704,89 @@ class TsReassembler:
         q, self._fetch_q = self._fetch_q, []
         return q
 
+    # -- the tail of a group whose length is unknown ----------------------
+    def want_tail_probe(self) -> list[tuple[int, int]]:
+        """(group, first object) per group whose remaining objects should be FETCHed to the
+        end of the group. The caller sends one FETCH each (end object 0 = the whole end
+        group), feeds the answer in through add_source/end_of_group as usual, and calls
+        tail_probe_done() when the fetch stream ends."""
+        q, self._tail_q = self._tail_q, []
+        return q
+
+    def tail_probe_done(self, group: int, complete: bool = True, t: float | None = None) -> None:
+        """The tail probe for `group` has been answered. complete=False when the answer did
+        not cover the whole group (no answer, or an End of Range marker: the relay no longer
+        holds it), and the group's length then stays unknown. Otherwise the group ends at the
+        highest object the probe leaves us with, which is what makes its loss countable."""
+        st = self._tail_probe.get(group)
+        if st is None:
+            return
+        was, st[1] = st[1], bool(complete)
+        if not complete:
+            if was is None:                      # not already given up on in _probe_tail
+                self.stats["tail_probes_short"] += 1
+        elif self.group_len.get(group) is None:
+            self.group_len[group] = self._group_hi_known(group)
+            self.group_end_t.setdefault(group, st[0] if t is None else t)
+
+    def _group_hi_known(self, group: int) -> int:
+        """One past the highest object of `group` written out or in hand."""
+        hi = self.group_hi.get(group, 0)
+        for (g, q), b in self.blocks.items():
+            if g == group and b.src:
+                hi = max(hi, q * self.n + max(b.src) + 1)
+        return hi
+
+    def _probe_tail(self, key, from_obj: int, now: float) -> bool:
+        """True while a tail probe for key's group is outstanding, so the caller must wait.
+
+        A group's length comes only from its END_OF_GROUP or from a repair header. Lose the
+        tail's source objects and its repair together and nothing says the group was longer
+        than what arrived: the output goes out short and the rest is never fetched, nor
+        counted as lost.
+        One FETCH of the rest of the group, sent once the next group has started, settles
+        it."""
+        g, q = key
+        if not (self.fetch and self.tail_probe) or self.group_len.get(g) is not None:
+            return False
+        if not self._group_hi_known(g):
+            return False                         # nothing of it ever came: a lost group,
+                                                 # counted as groups_skipped, not a tail
+        st = self._tail_probe.get(g)
+        if st is None:
+            self._tail_probe[g] = [now, None]
+            self._tail_q.append((g, from_obj))
+            self.stats["tail_probes"] += 1
+            return True
+        if st[1] is None:
+            if now - st[0] < self.tail_wait:
+                return True
+            st[1] = False                        # no answer in time: give up on this group
+            self.stats["tail_probes_unanswered"] += 1
+        return False
+
+    def _leave_group(self, g: int) -> None:
+        """The cursor is leaving group g: count what the output never reached. Exactly where
+        the group's length is known; otherwise an estimate from the mean length of the groups
+        whose length is known (stats lost_tail_est), so a short output is never reported as
+        nothing lost."""
+        if g in self._tail_counted:
+            return
+        self._tail_counted.add(g)
+        glen = self.group_len.get(g)
+        if glen is not None:
+            self._count_tail(g, glen)
+            return
+        if self.start_group is None or g < self.start_group:
+            return
+        if not self.group_hi.get(g):
+            return                               # a group lost whole: groups_skipped
+        self.stats["groups_tail_unknown"] += 1
+        known = [n for gg, n in self.group_len.items() if gg != g and n]
+        if known:
+            self.stats["lost_tail_est"] += max(
+                0, round(sum(known) / len(known)) - self.group_hi.get(g, 0))
+
     # -- output ------------------------------------------------------------
     def _anchor(self, key) -> float | None:
         """When block key's wait starts: the first arrival of any LATER block, i.e. once the
@@ -769,6 +865,11 @@ class TsReassembler:
 
     def _advance(self, key, short: bool) -> None:
         g, q = key
+        if short:
+            # a block shorter than block_objects ends its group: its length is known from
+            # the repair header even when no END_OF_GROUP came
+            self.group_len.setdefault(g, self.group_hi.get(g, 0))
+            self._leave_group(g)
         self.cursor = (g + 1, 0) if short else (g, q + 1)
 
     def _next_in_group(self, key) -> bool:
@@ -813,6 +914,7 @@ class TsReassembler:
             glen = self.group_len.get(g)
             if glen is not None and q * self.n >= glen:
                 self.blocks.pop(key, None)
+                self._leave_group(g)
                 self.cursor = (g + 1, 0)
                 continue
             if b is None:
@@ -827,8 +929,14 @@ class TsReassembler:
                     # nothing of it came, but a later block of its group did: lost whole
                     b = self.blocks[key] = _RxBlock(t_first=anchor)
                 else:
-                    # the group ended at q - 1 (or, for q == 0, group g never came)
+                    # the group ended at q - 1 (or, for q == 0, group g never came) -- or its
+                    # tail was lost whole and nothing says so: ask before leaving it
+                    if not final and self._probe_tail(key, q * self.n, now):
+                        return
+                    if glen is None and self.group_len.get(g) is not None:
+                        continue                 # the probe gave its length: redo this block
                     nxt = min(kk for kk in self.blocks if kk > key)
+                    self._leave_group(g)
                     self.stats["groups_skipped"] += nxt[0] - g - (0 if q == 0 else 1)
                     self.cursor = (nxt[0], 0)
                     continue
@@ -855,6 +963,13 @@ class TsReassembler:
             anchor = self._anchor(key)
             if not (final or (anchor is not None and now - anchor >= self.window)):
                 return
+            if not final and glen is None and not self._next_in_group(key):
+                # the last block of the group we can see, and nothing says where the group
+                # ends: what is past the highest object in hand would go out unseen
+                if self._probe_tail(key, q * self.n + max(b.src, default=-1) + 1, now):
+                    return
+                if self.group_len.get(g) is not None:
+                    continue                     # the probe gave its length: redo this block
             holes = [i for i in range(n_obj) if i not in b.src]
             if self.fetch and holes and not final:
                 if b.fetch_at is None:
