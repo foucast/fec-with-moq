@@ -1,4 +1,4 @@
-// Repair-object wire format (src/fecmoq/wire.py):
+// Repair-object wire format, parsed and packed:
 //
 //   codec:u8 | n_objects:u8 | size[0]:u16 ... size[n-1]:u16 | symbol
 //   codec|0x80:u8 | n_objects:u8 | size[0]:u16 ... size[n-1]:u16 | index:u16 | symbol   (INDEXED)
@@ -10,6 +10,8 @@
 export const CODEC_ZFEC = 1;
 export const CODEC_ISAL = 2;
 export const INDEXED = 0x80;
+/** The largest repair object packRepairObject writes, whatever the mapping. */
+export const DATAGRAM_MAX_PAYLOAD = 1152;
 
 export interface RepairObject {
   codec: number;
@@ -32,4 +34,25 @@ export function parseRepairObject(p: Uint8Array): RepairObject {
   for (let i = 0; i < n; i++) sizes.push((p[2 + 2 * i] << 8) | p[3 + 2 * i]);
   const index = indexed ? (p[2 + 2 * n] << 8) | p[3 + 2 * n] : null;
   return { codec, indexed, sizes, index, symbol: p.subarray(header) };
+}
+
+/** The inverse of parseRepairObject: index (the global repair index) selects the INDEXED form. */
+export function packRepairObject(sizes: number[], symbol: Uint8Array, codec = CODEC_ISAL,
+                                 index: number | null = null): Uint8Array {
+  if (codec !== CODEC_ZFEC && codec !== CODEC_ISAL) throw new RangeError(`unknown repair codec id ${codec}`);
+  const u16 = (v: number) => Number.isInteger(v) && v >= 0 && v <= 0xffff;
+  if (sizes.length > 255 || !sizes.every(u16)) throw new RangeError("header supports <=255 objects of <=65535B each");
+  if (index !== null && !u16(index)) throw new RangeError(`repair index ${index} doesn't fit u16`);
+  const header = 2 + 2 * sizes.length + (index === null ? 0 : 2);
+  if (header + symbol.length > DATAGRAM_MAX_PAYLOAD) {
+    throw new RangeError(`repair object ${header + symbol.length}B exceeds ${DATAGRAM_MAX_PAYLOAD}B datagram ceiling`);
+  }
+  const out = new Uint8Array(header + symbol.length);
+  const v = new DataView(out.buffer);
+  v.setUint8(0, index === null ? codec : codec | INDEXED);
+  v.setUint8(1, sizes.length);
+  sizes.forEach((s, i) => v.setUint16(2 + 2 * i, s));
+  if (index !== null) v.setUint16(2 + 2 * sizes.length, index);
+  out.set(symbol, header);
+  return out;
 }
