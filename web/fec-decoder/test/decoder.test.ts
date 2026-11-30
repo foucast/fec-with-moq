@@ -1,5 +1,6 @@
-// Decodes the vectors scripts/fec_vectors.py wrote from our Python ISA-L encoder, and checks the
-// result is byte-identical to the original objects (or fails cleanly where the case is undecodable).
+// Decodes the reference vectors (vectors.json, repair made with ISA-L), and checks the result is
+// byte-identical to the original objects (or fails cleanly where the case is undecodable).
+// The vectors are generated from the Python reference implementation (fecmoq) by scripts/fec_vectors.py.
 //
 //   node --test test/decoder.test.ts
 
