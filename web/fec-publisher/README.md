@@ -42,12 +42,12 @@ How it sends:
   all of them arrived in two runs out of four; the other two each lost a burst in one episode on a
   loaded machine (23 and 691 datagrams, up to 7 %). Pacing is not a guarantee. The STATS and DONE log
   lines carry the session's QUIC counters (`quic datagrams expired N lost N`), which show such losses on
-  the publisher's side. Two more paced 1080p runs, with the player and a Node subscriber (2026-11-27,
-  1-minute load 2.3 at the start, 4.7 and 11.1 at the end), expired 38 and 198 datagrams, and the
+  the publisher's side. Two more paced 1080p runs, with the player and a Node subscriber (1-minute
+  load 2.3 at the start, 4.7 and 11.1 at the end), expired 38 and 198 datagrams, and the
   second lost 9 more. Both publishers also drifted, about 2 s and 3 s behind the slot clock after 37 s,
   because each block's paced repair held up the next block's source. With the repair on per-rung
   tasks, a 1080p run at a load of 2.2 to 9.7 started every block within 126 ms of its slot (3 LATE)
-  and expired 47 datagrams (2026-11-28). In another run the load rose from 2.5 to 19.9; the publisher
+  and expired 47 datagrams. In another run the load rose from 2.5 to 19.9; the publisher
   didn't get the CPU for a block's source and encoding within the period, fell up to 20 s behind
   (LATE on every block from 15 s on) and expired 3515. The lag is bounded only while the machine has
   the CPU for it.
@@ -85,7 +85,7 @@ How it sends:
   subscription. A subscription closed while a datagram is written or a stream is opened doesn't
   affect the others; a stream opened for one that closed meanwhile is reset.
 - **Catalog by Joining FETCH.** Playa's default `catalogBootstrap` (`auto`, SUBSCRIBE plus a Joining
-  FETCH) works through moqx without serving FETCH: in the runs of 2026-11-26 the FETCH never reached the
+  FETCH) works through moqx without serving FETCH: in the recorded runs the FETCH never reached the
   publisher. moqx answered it itself, with REQUEST_ERROR "No objects published for track" when it held
   no catalog group yet, and Playa took the catalog from the subscription.
 
@@ -244,7 +244,7 @@ checks that `failed`; it exits 1 if one fails. At least `--min-frames` frames (1
 the FEC stage on, at most `--max-abandoned` blocks (0) may be abandoned or missing, at any loss; with
 `--drop-src P` (the loss the publisher was started with) the FEC stage must also have lost source and
 recovered blocks. The frames floor is the caller's: 30 s of a 60 fps clip is 1800 frames. On the
-shared 4-CPU machine of the 2026-11-27 runs, headless Chrome decoded 1738 to 1776 of them at 360p but
+shared, loaded 4-CPU machine, headless Chrome decoded 1738 to 1776 of them at 360p but
 only 104 and 335 at 1080p, so there a 1080p run checks the FEC stage, not playback. `--demo` opens `demo.html` instead, which uses Playa's default
 `catalogBootstrap`. To watch it, open
 `examples/fec-with-moq/demo.html?url=…&ns=…&ver=draft-18&fec=1&rungs=3&overlay=1&certHash=$HASH`.
