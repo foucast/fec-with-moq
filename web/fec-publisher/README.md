@@ -113,8 +113,8 @@ How it sends:
   filter names no start Location starts at the next block whose source hasn't started, the same block
   for every datagram track, rather than at each track's next group. With several blocks per group
   (`--gop-frames`), a rung accepted between a block's source and its repair skips that block's repair.
-- **1080p under loss.** The paced 1080p runs were repeated under netem loss on 2026-11-30; see "Under
-  real loss (netem)" below.
+- **1080p under loss.** The paced 1080p runs were repeated under netem loss; see "Under real loss
+  (netem)" below.
 
 ## Publisher options
 
@@ -266,8 +266,9 @@ docker exec $MOQX-tc tc qdisc del dev eth0 root
 moqx sends with UDP GSO by default, and netem drops a GSO batch as one packet. Mount a config with
 `enable_gso: false` at `/etc/moqx/config.yaml` for per-packet loss at high bitrates.
 
-In the runs of 2026-11-30 (360p AV1, about 19 datagrams per block, default pacing, loss on the relay's
-egress, 2–3 runs per cell unless noted), the share of blocks lost, Node subscriber / Playa FEC player:
+Measured (360p AV1, about 19 datagrams per block, default pacing, loss on the relay's egress, 2–3 runs
+per cell unless noted; versions as listed under Known limits), share of blocks lost, Node subscriber /
+Playa FEC player:
 
 | Loss | No repair | 3 rungs of 15 % (≈47 % overhead) | 1 rung of 15 % (player, 1 run) |
 |---|---|---|---|
