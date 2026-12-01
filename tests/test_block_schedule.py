@@ -96,6 +96,32 @@ def test_release_after_source(monkeypatch, policy):
     assert sch.sent_timeouts == 0
 
 
+def test_release_out_of_order_wakes_the_rungs(monkeypatch):
+    """A rung waits for block 0; block KEEP's release finishes before block 0's (the TS
+    source releases each block in its own task). The rung must still go on, and on to the
+    next blocks; it used to wait on block 0's event for good once block KEEP dropped it."""
+    import asyncio
+    sch = _schedule(monkeypatch, "zfec")
+    sch.has_source = True
+    reached = []
+
+    async def rung():
+        for b in range(sch.KEEP + 2):
+            await sch.wait_source_out(b)
+            reached.append(b)
+
+    async def go():
+        task = asyncio.ensure_future(rung())
+        await asyncio.sleep(0)                   # the rung now waits for block 0
+        for b in [sch.KEEP] + list(range(sch.KEEP)) + [sch.KEEP + 1]:
+            sch.source_out(b)
+            await asyncio.sleep(0)
+        await asyncio.wait_for(task, 1.0)
+    asyncio.run(go())
+    assert reached == list(range(sch.KEEP + 2))
+    assert sch._src_out == {}                    # nothing left behind
+
+
 def test_repair_policy_rejects_unknown(monkeypatch):
     monkeypatch.setenv("FECMOQ_REPAIR_AFTER", "whenever")
     with pytest.raises(ValueError):

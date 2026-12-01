@@ -202,9 +202,15 @@ class BlockSchedule:
         self.source_out(b)
 
     def source_out(self, b: int) -> None:
+        """Block b's source is out. wait_source_out counts every block up to last_out as
+        out, so every waiter at or below it is woken here. Releases can finish out of order
+        (the TS source runs each block's in a task of its own, and a stalled event loop can
+        wake several at once): block b + KEEP can be out before block b. Dropping block b's
+        event then, unset, would leave the rungs waiting on it for good, and every block's
+        repair after it would never be sent."""
         self.last_out = max(self.last_out, b)
-        self._event(b).set()
-        self._src_out.pop(b - self.KEEP, None)
+        for k in [k for k in self._src_out if k <= self.last_out]:
+            self._src_out.pop(k).set()
 
     async def wait_source_out(self, b: int) -> None:
         if self.has_source:
