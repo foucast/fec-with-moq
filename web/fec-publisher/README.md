@@ -266,9 +266,22 @@ docker exec $MOQX-tc tc qdisc del dev eth0 root
 moqx sends with UDP GSO by default, and netem drops a GSO batch as one packet. Mount a config with
 `enable_gso: false` at `/etc/moqx/config.yaml` for per-packet loss at high bitrates.
 
-In the runs of 2026-11-30 (360p, default pacing, egress loss), the blocks lost without repair were
-13 %, 39 % and 57 % at 1, 3 and 5 % random loss, and 20 % under bursts averaging 3 %. With three 15 %
-rungs they were 0 to 0.5 % at random loss and 1 to 2 % under bursts. At 1080p the losses came mostly
-from the publisher and the host, with or without netem.
+In the runs of 2026-11-30 (360p AV1, about 19 datagrams per block, default pacing, loss on the relay's
+egress, 2–3 runs per cell unless noted), the share of blocks lost, Node subscriber / Playa FEC player:
+
+| Loss | No repair | 3 rungs of 15 % (≈47 % overhead) | 1 rung of 15 % (player, 1 run) |
+|---|---|---|---|
+| random 1 % | 12.6 % / 17.4 % | 0.2 % / 0.5 % | 0.7 % |
+| random 3 % | 39.4 % / 38.4 % | 0 % / 0 % | 0.7 % |
+| random 5 % | 56.6 % / 58.9 % | 0.2 % / 0.5 % | 3.4 % |
+| bursts, ~3 % average | 20.3 % / 21.4 % | 1.3 % / 1.7 % | 6.1 % |
+| random 3 % each way (1 run) | 71 % / 71 % | 3.2 % / 4.1 % | – |
+
+- Without repair, block loss follows 1 − (1 − p)^19. Under bursts, the blocks still lost had lost more
+  datagrams in a row than their 9 repair symbols.
+- 1080p (3 % random, 3 rungs): the player abandoned about 2 % of blocks, the same as with no netem, so
+  the losses there come from the publisher and the host.
+- The test machine was shared and loaded, so decoded frames and stalls measure the machine; the block
+  counts carry the comparison.
 
 Stop with Ctrl-C (or `--secs`), then `docker rm -f $MOQX-tc $MOQX; rm -rf $RUN` (no `-tc` container without netem).
