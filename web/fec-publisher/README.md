@@ -6,7 +6,7 @@ publishes a clip for a FEC player and for a player without FEC:
 
 | Track | What | How |
 |---|---|---|
-| `catalog` | `catalogJson` of `web/fec-decoder` (MSF draft-02: `video`, `src`, `rep1..N`) | a subgroup stream per group, a new group every 2 s and at each SUBSCRIBE |
+| `catalog` | `catalogJson` of `web/fec-decoder` (MSF draft-02: `video`, `src`, `rep1..N`) | a subgroup stream per group, a new group every 2 s and at each SUBSCRIBE; FETCH, standalone or joining: the catalog object of each group asked for, from the last 16 |
 | `video` | the clip's frames as LOC objects, for a player without FEC (`plainObjects`) | a subgroup stream per group (GOP) |
 | `src` | one plain repair-format object per source symbol (`sourceObjects`) | OBJECT_DATAGRAM |
 | `rep1..N` | each rung's slice of the global repair symbols (`encode`, `repairObjects`) | OBJECT_DATAGRAM, after the block's source |
@@ -84,14 +84,32 @@ How it sends:
   queue, then resets the plain track's open streams and sends PUBLISH_DONE (TRACK_ENDED) to each
   subscription. A subscription closed while a datagram is written or a stream is opened doesn't
   affect the others; a stream opened for one that closed meanwhile is reset.
-- **Catalog by Joining FETCH.** Playa's default `catalogBootstrap` (`auto`, SUBSCRIBE plus a Joining
-  FETCH) works through moqx without serving FETCH: in the recorded runs the FETCH never reached the
-  publisher. moqx answered it itself, with REQUEST_ERROR "No objects published for track" when it held
-  no catalog group yet, and Playa took the catalog from the subscription.
+- **The catalog's FETCH.** A FETCH for `catalog` (draft 18 §10.12), standalone or joining, relative
+  or absolute, is answered. A Joining FETCH's range comes from its subscription's Joining Location, the
+  Largest Location its SUBSCRIBE_OK carried, so the answer ends at the group before the one that
+  SUBSCRIBE started, whatever was sent since; a Joining FETCH that arrives while its subscription is
+  pending is answered as SUBSCRIBE_OK goes out. With no catalog group yet, or a Start after the Largest
+  Object, or an End before the Start, the answer is REQUEST_ERROR INVALID_RANGE. Otherwise FETCH_OK
+  carries the End Location asked for, or {Largest group, 1} if the range runs past it, and the response
+  stream holds object 0 of each catalog group asked for, from the last 16, in the requested group
+  order (GROUP_ORDER 2 descending, anything else ascending), then FIN. Older groups asked for are one
+  End of Unknown Range: first in ascending order, so the first object's Group ID Delta is relative to
+  the marker (§11.4.4.2, "Prior Group ID … the values from the End of Range indicator"), and last in
+  descending order. A write that fails resets the FETCH instead of ending it with FIN. A Joining FETCH
+  whose subscription has closed gets INVALID_JOINING_REQUEST_ID, and a FETCH for a track we don't publish
+  DOES_NOT_EXIST. The catalog is the same bytes in every group; if it ever changes during a run, the
+  last 16 groups need their own bytes kept. moqx normally answers a catalog FETCH from its own cache;
+  with `MOQX_CACHE=false` it sends a player's Joining FETCH on to the publisher as a standalone FETCH
+  of the group it reported, and Playa's default `catalogBootstrap` (`auto`, SUBSCRIBE plus a Joining
+  FETCH) joins through the publisher's answer. moqx `68fb30e` refuses a Joining FETCH that arrives
+  while its own upstream SUBSCRIBE is still pending; Playa then fetches that group with a standalone
+  FETCH, which reaches the publisher the same way. The STATS and DONE lines count them: `fetch served N refused N failed N
+  cancelled N`, cancelled being a FETCH the peer ended before the response did (Playa cancels its
+  FETCH when the subscription's newer group arrives first).
 
 **Not here (yet):**
 
-- FETCH: refused with NOT_SUPPORTED, the catalog's Joining FETCH included (see above);
+- FETCH for `video`, `src` and the rungs: refused with NOT_SUPPORTED;
 - END_OF_GROUP datagrams (`--repair-eog`);
 - the "repair after the source left the send buffer" policy: repair is only queued after its block's
   source, in one datagram queue;
@@ -144,7 +162,8 @@ How it sends:
 | `src/media.ts` | blocks of frames (`cutBlocks`), LOC objects and their timestamps |
 | `src/plain.ts` | one block's `video` objects: address, LOC property, frame |
 | `src/producer.ts` | one block's `src` and `rep<r>` datagrams, source before encoding; the startup limit checks; simulated loss on `src` |
-| `src/publisher.ts` | announce, answer SUBSCRIBE/FETCH, send the catalog and the blocks |
+| `src/publisher.ts` | announce, answer SUBSCRIBE and the catalog's FETCH, send the catalog and the blocks |
+| `src/fetch.ts` | a catalog FETCH's range against the groups held: the objects, the unknown range, FETCH_OK's End Location |
 | `src/filter.ts` | a SUBSCRIBE's filter, its window from the Largest Object, SUBSCRIBE_OK's LARGEST_OBJECT |
 | `src/collector.ts` | the other end, for checks: datagrams back into blocks, decoded with `web/fec-decoder` |
 | `src/connect.ts` | the draft-18 `MoqtConnection` over the FAILS WebTransport client, pinned to the relay's certificate hash; the session's datagram ceiling and QUIC datagram counters |
@@ -176,6 +195,7 @@ HASH=$(openssl x509 -in certs/cert.pem -outform der | sha256sum | cut -d' ' -f1)
 # 2. moqx (0.3.8+: older ones end a datagram-only session after 60 s)
 docker run -d --rm --name $MOQX -p 127.0.0.1:4473:4433/udp -v $RUN/certs:/certs:ro \
   -e MOQX_CERT=/certs/cert.pem -e MOQX_KEY=/certs/key.pem -e MOQX_PICO_ENABLE=false ghcr.io/openmoq/moqx:latest
+#    add -e MOQX_CACHE=false to send each FETCH on to the publisher instead of answering from moqx's cache
 # 3. a clip: AV1, 360p60, a key frame every 12 frames (a GOP is a block of 12)
 ffmpeg -f lavfi -i testsrc2=size=640x360:rate=60 -t 10 -c:v libsvtav1 -preset 10 -g 12 -crf 50 \
   -svtav1-params irefresh-type=2:pred-struct=1 -pix_fmt yuv420p clip.mp4
