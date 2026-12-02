@@ -228,11 +228,17 @@ blocks before that are the join, not losses. It exits 1 if `src` or a taken rung
 datagram, no block was counted, the last counted block falls short of what `--secs` at the catalog's
 block period should reach from the first block after the last SUBSCRIBE_OK (`leastLastBlock`: 5 % and
 3 blocks of slack), a frame differs from the clip's, or a check it was asked for fails: `--expect-all` (every datagram sent arrived; at `--drop-src 0`),
-`--expect-recovered MIN` (at least MIN blocks recovered and none lost).
+`--expect-recovered MIN` (at least MIN blocks recovered and none lost). `--catalog-fetch` also sends a
+relative Joining FETCH with the catalog SUBSCRIBE and takes the catalog from whichever delivers it
+first; it fails unless the FETCH brings the catalog group of the Joining Location, with the
+subscription's bytes and a FIN (or, when SUBSCRIBE_OK carried no Largest Location, unless it is refused
+with INVALID_RANGE). Started while another subscriber holds the catalog, through moqx with
+`MOQX_CACHE=false` and a long `--catalog-interval`, only the publisher's answer to that FETCH can bring
+the catalog within the check's 10 s.
 
 ```sh
 node scripts/subscribe-check.ts --url https://127.0.0.1:4473/moq-relay --hash $HASH --ns NS --media $RUN/clip.mp4 \
-  --take 3 --secs 10 [--expect-all | --expect-recovered 1]
+  --take 3 --secs 10 [--expect-all | --expect-recovered 1] [--catalog-fetch]
 ```
 
 **Check with the Playa FEC player.** Build the examples of moq-playa `fec-with-moq-v2`. Its
@@ -253,7 +259,7 @@ where `pnpm install` ran:
 ```sh
 PLAYA=/path/to/moq-playa node scripts/player-check.mjs --page http://127.0.0.1:PAGE_PORT \
   --url https://127.0.0.1:4473/moq-relay --ns NS --hash $HASH --fec 3 [--cb subscribe|auto | --demo] \
-  [--drop-src 0.05] [--max-abandoned 0] [--min-frames 900] --secs 30
+  [--drop-src 0.05] [--max-abandoned 0] [--min-frames 900] [--bootstrap-clean] --secs 30
 ```
 
 `--fec N` is the number of repair rungs the player takes (`0`: FEC stage on, no repair; `''`: FEC off,
@@ -266,7 +272,10 @@ the FEC stage on, at most `--max-abandoned` blocks (0) may be abandoned or missi
 recovered blocks. The frames floor is the caller's: 30 s of a 60 fps clip is 1800 frames. On the
 shared, loaded 4-CPU machine, headless Chrome decoded 1738 to 1776 of them at 360p but
 only 104 and 335 at 1080p, so there a 1080p run checks the FEC stage, not playback. `--demo` opens `demo.html` instead, which uses Playa's default
-`catalogBootstrap`. To watch it, open
+`catalogBootstrap`. `--bootstrap-clean` runs Playa at the debug log level and fails if its catalog
+bootstrap left the SUBSCRIBE plus Joining FETCH path (a `[catalog-bootstrap] attempt failed` or
+`falling back` line, or the MSF-01 "nonconforming" error); the output's `bootstrap` holds the
+`[catalog-bootstrap]` lines. To watch it, open
 `examples/fec-with-moq/demo.html?url=…&ns=…&ver=draft-18&fec=1&rungs=3&overlay=1&certHash=$HASH`.
 
 **Under real loss (netem).** Start moqx with `--cap-add NET_ADMIN` and run `tc` in its network
