@@ -1,15 +1,17 @@
 // The publisher against a stand-in MoqtConnection: SUBSCRIBE filters and the Largest Object in
-// SUBSCRIBE_OK, without a relay.
+// SUBSCRIBE_OK, and the catalog's FETCH, without a relay.
 //
 //   node --test test/publisher.test.ts
 
 import assert from "node:assert/strict";
-import { test } from "node:test";
-import { MessageParam, vi64EncodingLength, writeVi64, type SubscriptionFilter } from "@openmoq/transport";
+import { after, test } from "node:test";
+import { decodeFetchHeader18, decodeFetchObject18, encodeFetchEndOfRange18, encodeFetchHeader18, encodeFetchObject18,
+  MessageParam, RequestError18, resolveJoiningFetchRange, vi64EncodingLength, writeVi64, type Fetch, type FetchAcceptOptions,
+  type FetchObjectFields, type FetchObjectPrior18, type GroupOrder, type SubscriptionFilter } from "@openmoq/transport";
 import type { MoqtConnection } from "@openmoq/webtransport";
 import { MediaBlocks } from "../src/media.ts";
 import { blockDatagrams } from "../src/producer.ts";
-import { FecPublisher } from "../src/publisher.ts";
+import { CATALOG_FETCH_GROUPS, FecPublisher } from "../src/publisher.ts";
 import { filterWindow, requestedFilter, subscribeOkParams, type Location } from "../src/filter.ts";
 
 /** A draft-18 SUBSCRIPTION_FILTER value (§5.1.2): Filter Type, then for AbsoluteStart its Start Location, as vi64. */
@@ -24,6 +26,12 @@ const params = (f?: SubscriptionFilter) =>
   new Map<bigint, unknown[]>(f ? [[MessageParam.SUBSCRIPTION_FILTER, [filterBytes(f)]]] : []);
 
 type Sent = { alias: bigint; group: bigint; object: bigint };
+
+/** An incoming FETCH and what the publisher answered: REQUEST_ERROR, or FETCH_OK and the response stream's bytes. */
+interface FetchRec {
+  q: Fetch["fetch"]; order: GroupOrder; error?: { code: bigint; reason: string }; ok?: FetchAcceptOptions;
+  bytes: number[]; prior?: FetchObjectPrior18; first: boolean; end?: "fin" | "abort";
+}
 
 /** Records what the publisher writes; `onDatagram` runs before each datagram is recorded. */
 class FakeConn {
@@ -42,6 +50,16 @@ class FakeConn {
   /** When each datagram's write began, in the order of `datagrams`. */
   times: number[] = [];
   onObject: (d: Sent) => void = () => {};
+  onFetch?: (id: bigint, f: Fetch) => void;
+  fetches = new Map<bigint, FetchRec>();
+  /** The Largest Location each SUBSCRIBE_OK carried: the subscription's Joining Location (draft 18 §5.1). */
+  joiningLocations = new Map<bigint, Location>();
+  /** Runs inside acceptSubscribe once SUBSCRIBE_OK is out: where the session releases a Joining FETCH held back while Pending. */
+  onAccept: (id: bigint) => void = () => {};
+  /** Runs before each write to a FETCH response stream; throw to fail it. */
+  fetchWrite: (r: FetchRec) => void = () => {};
+  /** The peer has ended the FETCH: abortIncomingFetch finds it already terminal. */
+  peerCancelled = false;
   private nextId = 0n;
 
   subscribe(name: string, f?: SubscriptionFilter): bigint {
@@ -51,7 +69,10 @@ class FakeConn {
   }
   async publishNamespace() { return 0n; }
   async acceptSubscribe(id: bigint, alias: bigint, o?: { parameters?: Map<bigint, unknown[]> }) {
-    this.accepted.set(id, { alias, largest: o?.parameters?.get(MessageParam.LARGEST_OBJECT)?.[0] as Location | undefined });
+    const largest = o?.parameters?.get(MessageParam.LARGEST_OBJECT)?.[0] as Location | undefined;
+    this.accepted.set(id, { alias, largest });
+    if (largest) this.joiningLocations.set(id, largest);
+    this.onAccept(id);
   }
   async rejectSubscribe() {}
   /** A write in progress: as the session's datagram writer, a second one at once fails. */
@@ -83,6 +104,77 @@ class FakeConn {
   async closeSubgroup(s: { i: number }) { this.streams[s.i].end = "fin"; }
   async resetSubgroup(s: { i: number }) { this.streams[s.i].end = "reset"; }
   async publishDone() {}
+
+  fetch(q: Fetch["fetch"], groupOrder?: bigint): bigint {
+    const id = this.nextId++;
+    this.fetches.set(id, { q, order: groupOrder === 2n ? "descending" : "ascending", bytes: [], first: true });
+    const parameters = new Map<bigint, unknown[]>(groupOrder === undefined ? [] : [[MessageParam.GROUP_ORDER, [groupOrder]]]);
+    this.onFetch!(id, { type: "FETCH", requestId: id, fetch: q, parameters } as Fetch);
+    return id;
+  }
+  standalone(name: string, start: [number, number], end: [number, number], o: { ns?: string; order?: bigint } = {}): bigint {
+    return this.fetch({ fetchType: 0x1, trackNamespace: [new TextEncoder().encode(o.ns ?? "ns")], trackName: new TextEncoder().encode(name),
+      startLocation: { group: BigInt(start[0]), object: BigInt(start[1]) },
+      endLocation: { group: BigInt(end[0]), object: BigInt(end[1]) } }, o.order);
+  }
+  joining(sub: bigint, joiningStart: number, o: { absolute?: boolean; order?: bigint } = {}): bigint {
+    return this.fetch({ fetchType: o.absolute ? 0x3 : 0x2, joiningRequestId: sub, joiningStart: BigInt(joiningStart) }, o.order);
+  }
+  /** As the session: the library's own range arithmetic from the saved Joining Location; none saved throws. */
+  resolveJoiningFetch(id: bigint) {
+    const q = this.fetches.get(id)!.q;
+    if (q.fetchType === 0x1) throw new Error(`request ${id} is not a joining fetch`);
+    const at = this.joiningLocations.get(q.joiningRequestId);
+    if (!at) throw new Error(`subscription ${q.joiningRequestId} has no saved Joining Location`);
+    return resolveJoiningFetchRange({ fetchType: q.fetchType, joiningStart: q.joiningStart }, at);
+  }
+  async acceptFetch(id: bigint, o: FetchAcceptOptions) { this.fetches.get(id)!.ok = o; }
+  async rejectFetch(id: bigint, code: bigint, reason: string) { this.fetches.get(id)!.error = { code, reason }; }
+  async openFetchStream(id: bigint) { this.fetches.get(id)!.bytes.push(...encodeFetchHeader18(id)); return id; }
+  /** Each item encoded as the session encodes it, threading the prior Object (§11.4.4). */
+  private write(id: bigint, encode: (r: FetchRec) => { bytes: Uint8Array; nextPrior: FetchObjectPrior18 }) {
+    const r = this.fetches.get(id)!;
+    this.fetchWrite(r);
+    const { bytes, nextPrior } = encode(r);
+    r.bytes.push(...bytes);
+    r.prior = nextPrior;
+    r.first = false;
+  }
+  async sendFetchObject(id: bigint, f: FetchObjectFields) { this.write(id, (r) => encodeFetchObject18(f, r.prior, r.first, r.order)); }
+  async sendFetchEndOfRange(id: bigint, nonExistent: boolean, group: bigint, object: bigint) {
+    this.write(id, (r) => encodeFetchEndOfRange18(nonExistent, group, object, r.prior));
+  }
+  async closeFetchStream(id: bigint) { this.fetches.get(id)!.end = "fin"; }
+  async abortIncomingFetch(id: bigint) {
+    this.fetches.get(id)!.end = "abort";
+    return { status: this.peerCancelled ? "already-terminal" as const : "aborted" as const };
+  }
+}
+
+type Item = { g: number; o: number; sub?: number; prio?: number; payload?: number[]; unknown?: true };
+
+/** A FETCH response stream as the library's draft-18 decoder reads it: its Request ID, then each item. */
+function decodeFetch(r: FetchRec): { requestId: bigint; items: Item[] } {
+  const buf = Uint8Array.from(r.bytes);
+  const h = decodeFetchHeader18(buf, 0);
+  const items: Item[] = [];
+  let at = h.bytesRead, prior: FetchObjectPrior18 | undefined, first = true;
+  while (at < buf.length) {
+    const d = decodeFetchObject18(buf, at, prior, first, r.order);
+    const it = d.item;
+    if ("nonExistent" in it) {
+      assert.equal(it.nonExistent, false);
+      items.push({ g: Number(it.groupId), o: Number(it.objectId), unknown: true });
+    } else {
+      items.push({ g: Number(it.groupId), o: Number(it.objectId), sub: Number(it.subgroupId), prio: it.publisherPriority,
+        payload: [...it.payload] });
+    }
+    assert.ok(d.bytesRead > 0);
+    at += d.bytesRead;
+    prior = d.nextPrior;
+    first = false;
+  }
+  return { requestId: h.header.requestId, items };
 }
 
 // 6 blocks of 12 frames, 2 blocks per group (a GOP of 24): groups 0, 1 and 2.
@@ -93,11 +185,12 @@ const ALL = Array.from({ length: 6 }, (_, b) => [...blockDatagrams(b, media.obje
 const at = (track: string, from: [number, number]) => ALL.filter((d) => d.track === track
   && (d.group > from[0] || (d.group === from[0] && d.object >= from[1]))).map((d) => [d.group, d.object]);
 
-async function run(subscribe: (c: FakeConn) => void, plain?: string): Promise<FakeConn> {
+async function run(subscribe: (c: FakeConn) => void, plain?: string, take?: (p: FecPublisher) => void): Promise<FakeConn> {
   const c = new FakeConn();
   const pub = new FecPublisher({ url: "", namespace: "ns", media, catalog: new Uint8Array([1]), rungs: RUNGS,
     blocks: 6, log: () => {}, plain });
   pub.attach(c as unknown as MoqtConnection);
+  take?.(pub);
   subscribe(c);
   await pub.serve();
   await pub.done;
@@ -311,4 +404,194 @@ test("lifecycle: stop() doesn't wait for ever on a plain write that never comple
   assert.ok(performance.now() - t < 1000);
   assert.ok(lines.includes("STOP sending still pending; resetting the plain streams"));
   assert.deepEqual(c.streams.map((s) => s.end), ["reset"]);
+});
+
+// The catalog's FETCH (draft 18 §10.12). Each catalog SUBSCRIBE starts a new group, so n subscriptions
+// leave groups 0..n-1, subscription i with the Joining Location {i-1, 0} (none for the first).
+const CATALOG = new Uint8Array([0xca, 0xfe]);
+const settle = () => new Promise((r) => setTimeout(r, 1));
+/** Stopped at the end even when a test fails before its own stop(): the catalog timer would keep the run alive. */
+const live: FecPublisher[] = [];
+after(() => Promise.all(live.map((p) => p.stop())));
+
+async function catalogPub(groups: number, o: { plain?: string; rungs?: number[] } = {}) {
+  const c = new FakeConn();
+  const lines: string[] = [];
+  const pub = new FecPublisher({ url: "", namespace: "ns", media, catalog: CATALOG, rungs: o.rungs ?? [], blocks: 0,
+    catalogIntervalS: 3600, plain: o.plain, log: (l) => lines.push(l) });
+  pub.attach(c as unknown as MoqtConnection);
+  live.push(pub);
+  await pub.serve();
+  const subs: bigint[] = [];
+  for (let i = 0; i < groups; i++) { subs.push(c.subscribe("catalog")); await settle(); }
+  return { c, pub, lines, subs };
+}
+
+/** What FETCH id got: its error code, or FETCH_OK's End Location, the decoded items and how the stream ended. */
+async function got(c: FakeConn, id: bigint) {
+  await settle();
+  const r = c.fetches.get(id)!;
+  if (r.error) return { error: r.error.code, bytes: r.bytes.length };
+  const d = decodeFetch(r);
+  assert.equal(d.requestId, id);
+  const e = r.ok!.endLocation!;
+  return { ok: [Number(e.group), Number(e.object)], eot: r.ok!.endOfTrack, items: d.items, end: r.end };
+}
+const obj = (g: number) => ({ g, o: 0, sub: 0, prio: 128, payload: [0xca, 0xfe] });
+const lost = (g: number) => ({ g, o: 0, unknown: true as const });
+const catalogStreams = (c: FakeConn, id: bigint) =>
+  c.streams.filter((s) => s.alias === c.accepted.get(id)!.alias).map((s) => [Number(s.group), s.objects.map(Number), s.end]);
+
+test("catalog FETCH: a Joining FETCH is answered from the Joining Location, contiguous with the subscription", async () => {
+  const { c, pub, lines } = await catalogPub(3);
+  const s = c.subscribe("catalog");
+  await settle();
+  // Largest is now group 3, the subscription's own: the join still ends at its Joining Location {2, 0}
+  const f = c.joining(s, 0);
+  await settle();
+  assert.deepEqual(c.accepted.get(s)!.largest, { group: 2n, object: 0n });
+  assert.deepEqual(await got(c, f), { ok: [2, 1], eot: 0, items: [obj(2)], end: "fin" });
+  assert.deepEqual(catalogStreams(c, s), [[3, [0], "fin"]]);
+  assert.ok(lines.includes(`FETCH ${f} catalog joining 2.0..2.1 served 1 end 2.1`), lines.join("\n"));
+  assert.deepEqual(pub.fetches, { served: 1, refused: 0, failed: 0, cancelled: 0 });
+  assert.match(pub.summary(), /; fetch served 1 refused 0 failed 0 cancelled 0$/);
+  await pub.stop();
+});
+
+test("catalog FETCH: a Joining FETCH released while its SUBSCRIBE_OK goes out is answered before the subscription's group", async () => {
+  const { c, pub } = await catalogPub(3);
+  let f = -1n;
+  c.onAccept = (id) => { if (f < 0n) f = c.joining(id, 0); };
+  const s = c.subscribe("catalog");
+  await settle();
+  assert.deepEqual(await got(c, f), { ok: [2, 1], eot: 0, items: [obj(2)], end: "fin" });
+  assert.deepEqual(catalogStreams(c, s), [[3, [0], "fin"]]);
+  await pub.stop();
+});
+
+test("catalog FETCH: a Joining FETCH before any catalog group is INVALID_RANGE, and the subscription still gets group 0", async () => {
+  const { c, pub, subs: [s] } = await catalogPub(0).then(async (p) => {
+    let f = -1n;
+    p.c.onAccept = (id) => { f = p.c.joining(id, 0); };
+    const s = p.c.subscribe("catalog");
+    await settle();
+    assert.deepEqual(await got(p.c, f), { error: RequestError18.INVALID_RANGE, bytes: 0 });
+    return { ...p, subs: [s] };
+  });
+  assert.deepEqual(catalogStreams(c, s), [[0, [0], "fin"]]);
+  assert.deepEqual(pub.fetches, { served: 0, refused: 1, failed: 0, cancelled: 0 });
+  await pub.stop();
+});
+
+test(`catalog FETCH: past the last ${CATALOG_FETCH_GROUPS} groups, one End of Unknown Range; ascending first, descending last`, async () => {
+  const n = CATALOG_FETCH_GROUPS + 2;
+  const { c, pub, subs } = await catalogPub(n);
+  // the last subscription joined at {n-2, 0}; Largest is n-1, so groups n-16..n-2 are served
+  const s = subs.at(-1)!;
+  const oldest = n - CATALOG_FETCH_GROUPS;
+  const held = Array.from({ length: CATALOG_FETCH_GROUPS - 1 }, (_, i) => obj(oldest + i));
+  const end = [n - 2, 1];
+  assert.deepEqual(await got(c, c.joining(s, 0, { absolute: true })), { ok: end, eot: 0, items: [lost(oldest - 1), ...held], end: "fin" });
+  assert.deepEqual(await got(c, c.joining(s, 100)), { ok: end, eot: 0, items: [lost(oldest - 1), ...held], end: "fin" });
+  assert.deepEqual(await got(c, c.joining(s, 0, { absolute: true, order: 2n })),
+    { ok: end, eot: 0, items: [...[...held].reverse(), lost(0)], end: "fin" });
+  // GROUP_ORDER 1 is Ascending, as no parameter is
+  assert.deepEqual((await got(c, c.joining(s, 0, { absolute: true, order: 1n }))).items, [lost(oldest - 1), ...held]);
+  assert.deepEqual((await got(c, c.joining(s, CATALOG_FETCH_GROUPS - 2))).items, held);
+  assert.deepEqual((await got(c, c.joining(s, CATALOG_FETCH_GROUPS - 1))).items, [lost(oldest - 1), ...held]);
+  await pub.stop();
+});
+
+test("catalog FETCH: an Absolute Joining FETCH starting after the Joining Location is INVALID_RANGE", async () => {
+  const { c, pub, subs } = await catalogPub(4);
+  const s = subs.at(-1)!;
+  assert.deepEqual(await got(c, c.joining(s, 2, { absolute: true })), { ok: [2, 1], eot: 0, items: [obj(2)], end: "fin" });
+  assert.deepEqual(await got(c, c.joining(s, 3, { absolute: true })), { error: RequestError18.INVALID_RANGE, bytes: 0 });
+  await pub.stop();
+});
+
+test("catalog FETCH: standalone, the whole group, past the Largest Object, after it, and End before Start", async () => {
+  const { c, pub } = await catalogPub(4);
+  const L = 3;
+  assert.deepEqual(await got(c, c.standalone("catalog", [L, 0], [L, 0])), { ok: [L, 1], eot: 0, items: [obj(L)], end: "fin" });
+  assert.deepEqual(await got(c, c.standalone("catalog", [L - 1, 0], [L + 5, 0])), { ok: [L, 1], eot: 0, items: [obj(L - 1), obj(L)], end: "fin" });
+  assert.deepEqual(await got(c, c.standalone("catalog", [0, 0], [L - 1, 0])), { ok: [L - 1, 0], eot: 0, items: [0, 1, 2].map(obj), end: "fin" });
+  assert.deepEqual(await got(c, c.standalone("catalog", [L, 1], [L, 2])), { error: RequestError18.INVALID_RANGE, bytes: 0 });
+  assert.deepEqual(await got(c, c.standalone("catalog", [L + 1, 0], [L + 1, 1])), { error: RequestError18.INVALID_RANGE, bytes: 0 });
+  assert.deepEqual(await got(c, c.standalone("catalog", [2, 0], [1, 1])), { error: RequestError18.INVALID_RANGE, bytes: 0 });
+  // nothing in the range: the header, then FIN
+  assert.deepEqual(await got(c, c.standalone("catalog", [1, 1], [1, 3])), { ok: [1, 3], eot: 0, items: [], end: "fin" });
+  await pub.stop();
+});
+
+test("catalog FETCH: another track is NOT_SUPPORTED, an unknown one DOES_NOT_EXIST, a closed join INVALID_JOINING_REQUEST_ID", async () => {
+  const { c, pub, subs, lines } = await catalogPub(2, { plain: "video", rungs: RUNGS });
+  const src = c.subscribe("src");
+  const video = c.subscribe("video");
+  await settle();
+  const refused = async (id: bigint) => (await got(c, id)).error;
+  for (const t of ["src", "rep1", "video"]) assert.equal(await refused(c.standalone(t, [0, 0], [0, 1])), RequestError18.NOT_SUPPORTED);
+  assert.equal(await refused(c.joining(src, 0)), RequestError18.NOT_SUPPORTED);
+  assert.equal(await refused(c.joining(video, 0)), RequestError18.NOT_SUPPORTED);
+  assert.equal(await refused(c.standalone("audio", [0, 0], [0, 1])), RequestError18.DOES_NOT_EXIST);
+  assert.equal(await refused(c.standalone("catalog", [0, 0], [0, 1], { ns: "other" })), RequestError18.DOES_NOT_EXIST);
+  assert.equal(await refused(c.joining(99n, 0)), RequestError18.INVALID_JOINING_REQUEST_ID);
+  c.onSubscribeClosed!(subs[1]);
+  assert.equal(await refused(c.joining(subs[1], 0)), RequestError18.INVALID_JOINING_REQUEST_ID);
+  await settle();
+  for (const r of c.fetches.values()) assert.equal(r.bytes.length, 0);
+  assert.deepEqual(pub.fetches, { served: 0, refused: 9, failed: 0, cancelled: 0 });
+  assert.ok(lines.includes("FETCH 5 refused: FETCH served for catalog only, not rep1"), lines.join("\n"));
+  await pub.stop();
+});
+
+test("catalog FETCH: a failed write resets the FETCH, never FIN; a peer's cancel counts apart; the blocks go on", async () => {
+  const ids: Record<string, bigint> = {};
+  let pub!: FecPublisher;
+  const c = await run((c) => {
+    ids.cat = c.subscribe("catalog");
+    ids.src = c.subscribe("src");
+    c.onDatagram = (d) => {
+      if (ids.failed !== undefined || d.object !== 0n || d.group !== 0n) return;
+      c.fetchWrite = () => { throw new Error("stream reset by peer"); };
+      ids.failed = c.standalone("catalog", [0, 0], [0, 1]);
+    };
+    c.onObject = () => {};
+  }, undefined, (p) => { pub = p; });
+  assert.deepEqual(await got(c, ids.failed), { ok: [0, 1], eot: 0, items: [], end: "abort" });
+  assert.deepEqual(sentTo(c, ids.src), at("src", [0, 0]));
+  assert.deepEqual(pub.fetches, { served: 0, refused: 0, failed: 1, cancelled: 0 });
+
+  const p = await catalogPub(2);
+  p.c.peerCancelled = true;
+  p.c.fetchWrite = () => { throw new Error("STOP_SENDING"); };
+  const f = p.c.joining(p.subs[1], 0);
+  await settle();
+  assert.equal(p.c.fetches.get(f)!.end, "abort");
+  assert.deepEqual(p.pub.fetches, { served: 0, refused: 0, failed: 0, cancelled: 1 });
+  assert.ok(p.lines.includes(`FETCH ${f} catalog joining 0.0..0.1 cancelled by the peer: STOP_SENDING`), p.lines.join("\n"));
+  await p.pub.stop();
+});
+
+test("catalog FETCH: the response's bytes, worked out by hand from draft 18 §11.4.4", async () => {
+  const n = CATALOG_FETCH_GROUPS + 1;
+  const { c, pub } = await catalogPub(n);
+  // FETCH_HEADER: Type 0x05, Request ID; one-byte vi64s below 128 (§1.4.1)
+  // End of Unknown Range: Serialization Flags 0x10C as a two-byte vi64 (0x81 0x0C), Group, Object,
+  // and draft 18's zero Payload Length (§11.4.4.2)
+  // An object: Flags 0x1F (Subgroup ID present 0x03, Object ID Delta 0x04, Group ID Delta 0x08,
+  // Priority 0x10), Group ID Delta, Subgroup ID 0, Object ID 0 (absolute: a Group ID Delta is present),
+  // Priority 128, Payload Length 2, the payload (§11.4.4.1)
+  const object = (groupDelta: number) => [0x1f, groupDelta, 0, 0, 0x80, 2, 0xca, 0xfe];
+  const asc = c.standalone("catalog", [0, 0], [n, 0]);
+  const desc = c.standalone("catalog", [0, 0], [n, 0], { order: 2n });
+  await settle();
+  // ascending: the marker first, at {0, 0}; group 1 then follows the marker with delta 1 - 0 - 1 = 0, and so each next group
+  assert.deepEqual(c.fetches.get(asc)!.bytes, [0x05, Number(asc), 0x81, 0x0c, 0, 0, 0,
+    ...Array.from({ length: n - 1 }, () => object(0)).flat()]);
+  // descending: the first object carries its absolute group (16), each next one the delta 16 - 15 - 1 = 0; the marker last
+  assert.deepEqual(c.fetches.get(desc)!.bytes, [0x05, Number(desc), ...object(n - 1),
+    ...Array.from({ length: n - 2 }, () => object(0)).flat(), 0x81, 0x0c, 0, 0, 0]);
+  assert.deepEqual(c.fetches.get(asc)!.ok!.endLocation, { group: BigInt(n - 1), object: 1n });
+  await pub.stop();
 });

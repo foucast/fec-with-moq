@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "typecheck": "tsc",
-    "test": "node --test test/producer.test.ts test/media.test.ts test/publisher.test.ts test/options.test.ts test/plain.test.ts test/collector.test.ts",
+    "test": "node --test test/producer.test.ts test/media.test.ts test/publisher.test.ts test/fetch.test.ts test/options.test.ts test/plain.test.ts test/collector.test.ts",
     "publish-fec": "node src/cli.ts",
     "subscribe-check": "node scripts/subscribe-check.ts"
   },

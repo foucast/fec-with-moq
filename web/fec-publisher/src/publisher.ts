@@ -5,15 +5,18 @@
 // subscription gets what its filter asks for, from the Largest Object its SUBSCRIBE_OK reports; a
 // late subscription to `src` or a rung starts at a block start, the same block on every one. The
 // plain track (`video`, for players without FEC) carries the same frames as LOC objects, a subgroup
-// stream per group (GOP). FETCH is refused (NOT_SUPPORTED).
+// stream per group (GOP). A FETCH for `catalog`, standalone or joining (§10.12), is answered with the
+// catalog object of each group asked for, from the last CATALOG_FETCH_GROUPS groups, and older ones
+// as an unknown range; a FETCH for any other track is refused.
 
-import { MAX_VI64, PublishDoneCode18, RequestError18, SubgroupIdMode, vi64EncodingLength,
-  type SubscriptionWindow } from "@openmoq/transport";
+import { MAX_VI64, MessageParam, PublishDoneCode18, RequestError18, SubgroupIdMode, vi64EncodingLength,
+  type Fetch, type SubscriptionWindow } from "@openmoq/transport";
 import type { MoqtConnection } from "@openmoq/webtransport";
 import { layoutBlock } from "fec-decoder/src/layout.ts";
 import { repairTrackName } from "fec-decoder/src/schedule.ts";
 import { connect } from "./connect.ts";
-import { admits, describeFilter, filterWindow, Largest, requestedFilter, subscribeOkParams } from "./filter.ts";
+import { catalogFetch, type FetchItem } from "./fetch.ts";
+import { admits, describeFilter, filterWindow, Largest, requestedFilter, subscribeOkParams, type Location } from "./filter.ts";
 import type { MediaBlocks } from "./media.ts";
 import { plainObjects, type PlainObject } from "./plain.ts";
 import { blockDatagrams, maxPayload, SOURCE_TRACK, type Datagram } from "./producer.ts";
@@ -36,6 +39,12 @@ export const STOP_WAIT_MS = 2000;
 
 /** A block whose source starts more than this many ms after its slot is logged as LATE (default). */
 export const LATE_MS = 50;
+
+/** A catalog FETCH is answered from this many of the newest catalog groups; older ones are an unknown range. */
+export const CATALOG_FETCH_GROUPS = 16;
+
+/** The catalog objects' Publisher Priority in a FETCH response: the Default Publisher Priority (§12.4). */
+const CATALOG_PRIORITY = 128;
 
 export interface PublisherOptions {
   url: string;
@@ -92,6 +101,8 @@ export class FecPublisher {
   private readonly repairQueues = new Map<string, Promise<void>>();
   /** Blocks started, those whose source started late, and the latest start after a slot (ms). */
   readonly blocksStarted = { all: 0, late: 0, maxLateMs: 0 };
+  /** FETCHes answered, refused with REQUEST_ERROR, reset after a failed write, and cancelled by the peer mid-response. */
+  readonly fetches = { served: 0, refused: 0, failed: 0, cancelled: 0 };
   private readonly failLog = new Map<string, FailLog>();
   private nextAlias = 1n;
   /** The last block whose source has started. */
@@ -137,10 +148,7 @@ export class FecPublisher {
     this.conn = conn;
     conn.onSubscribe = (id, _ns, name, params) => void this.onSubscribe(id, new TextDecoder().decode(name), params);
     conn.onSubscribeClosed = (id) => this.onSubscribeClosed(id);
-    conn.onFetch = (id) => {
-      this.log(`FETCH ${id} refused`);
-      void conn.rejectFetch(id, RequestError18.NOT_SUPPORTED, "FETCH not served").catch((e) => this.log(`rejectFetch: ${e}`));
-    };
+    conn.onFetch = (id, f) => void this.onFetch(id, f);
     conn.onError = (e) => { if (!this.stopped) this.log(`connection error: ${e.message}`); };
     conn.onClose = (code, reason) => { if (!this.stopped) this.fatal(`SESSION-DEAD connection closed: ${code} ${reason ?? ""}`); };
   }
@@ -231,6 +239,77 @@ export class FecPublisher {
       const s = list.find((x) => x.requestId === requestId);
       if (s) { this.forget(list, s); this.plainStreams.delete(s); this.log(`UNSUBSCRIBED ${name} request ${requestId}`); }
     }
+  }
+
+  /**
+   * A FETCH (§10.12): `catalog`'s, standalone or joining, is served; another track of ours is
+   * refused with NOT_SUPPORTED, a name we don't publish with DOES_NOT_EXIST, and a Joining FETCH
+   * whose subscription has closed with INVALID_JOINING_REQUEST_ID.
+   */
+  private async onFetch(id: bigint, f: Fetch): Promise<void> {
+    const q = f.fetch;
+    let track: string | undefined;
+    if (q.fetchType === 0x1) {
+      const name = new TextDecoder().decode(q.trackName);
+      const ours = q.trackNamespace.length === 1 && new TextDecoder().decode(q.trackNamespace[0]) === this.o.namespace;
+      if (!ours) return this.refuseFetch(id, RequestError18.DOES_NOT_EXIST, `not namespace ${this.o.namespace}`);
+      if (!this.subs.has(name)) return this.refuseFetch(id, RequestError18.DOES_NOT_EXIST, `no track ${name}`);
+      track = name;
+    } else {
+      track = [...this.subs].find(([, list]) => list.some((s) => s.requestId === q.joiningRequestId))?.[0];
+      if (!track) {
+        return this.refuseFetch(id, RequestError18.INVALID_JOINING_REQUEST_ID, `no subscription ${q.joiningRequestId}`);
+      }
+    }
+    if (track !== CATALOG_TRACK) return this.refuseFetch(id, RequestError18.NOT_SUPPORTED, `FETCH served for catalog only, not ${track}`);
+    let range: { startLocation: Location; endLocation: Location };
+    try {
+      range = q.fetchType === 0x1 ? q : this.conn.resolveJoiningFetch(id);
+    } catch (e) {
+      return this.refuseFetch(id, RequestError18.INVALID_RANGE, (e as Error).message);
+    }
+    // §10.2.8: GROUP_ORDER 0x2 is Descending; any other value, or none, Ascending.
+    const descending = f.parameters.get(MessageParam.GROUP_ORDER)?.[0] === 2n;
+    const a = catalogFetch(range.startLocation, range.endLocation, this.largest.get(CATALOG_TRACK)!.value?.group,
+      CATALOG_FETCH_GROUPS, descending);
+    if ("invalid" in a) return this.refuseFetch(id, RequestError18.INVALID_RANGE, a.invalid);
+    const { group: sg, object: so } = range.startLocation, { group: eg, object: eo } = range.endLocation;
+    await this.serveCatalogFetch(id, `${q.fetchType === 0x1 ? "standalone" : "joining"} ${sg}.${so}..${eg}.${eo}`, a);
+  }
+
+  private async refuseFetch(id: bigint, code: bigint, why: string): Promise<void> {
+    this.fetches.refused++;
+    this.log(`FETCH ${id} refused: ${why}`);
+    await this.conn.rejectFetch(id, code, why).catch((e) => this.log(`rejectFetch ${id}: ${(e as Error).message}`));
+  }
+
+  /**
+   * FETCH_OK with the End Location (§10.13), then the response stream: each item in order and FIN.
+   * A write that fails leaves the response incomplete, so the FETCH is reset, never ended with FIN;
+   * when the peer had already ended it, it counts as cancelled.
+   */
+  private async serveCatalogFetch(id: bigint, what: string, a: { items: FetchItem[]; endLocation: Location }): Promise<void> {
+    try {
+      await this.conn.acceptFetch(id, { endOfTrack: 0, endLocation: a.endLocation });
+      const stream = await this.conn.openFetchStream(id);
+      for (const it of a.items) {
+        if (it.unknown) await this.conn.sendFetchEndOfRange(stream, false, it.group, 0n);
+        else await this.conn.sendFetchObject(stream, { groupId: it.group, subgroupId: 0n, objectId: 0n,
+          publisherPriority: CATALOG_PRIORITY, payload: this.o.catalog });
+      }
+      await this.conn.closeFetchStream(stream);
+    } catch (e) {
+      const status = await this.conn.abortIncomingFetch(id).then((r) => r.status, () => "already-terminal");
+      const ours = status === "aborted";
+      if (ours) this.fetches.failed++; else this.fetches.cancelled++;
+      this.log(`FETCH ${id} catalog ${what} ${ours ? "failed, reset" : "cancelled by the peer"}: ${(e as Error).message}`);
+      return;
+    }
+    this.fetches.served++;
+    const served = a.items.filter((it) => !it.unknown).length;
+    const lost = a.items.find((it) => it.unknown);
+    this.log(`FETCH ${id} catalog ${what} served ${served}${lost ? ` +unknown to ${lost.group}.0` : ""} `
+      + `end ${a.endLocation.group}.${a.endLocation.object}`);
   }
 
   private failed(track: string, n: TrackCounters, what: string): void {
@@ -420,7 +499,8 @@ export class FecPublisher {
     return `blocks ${all} late ${late} (max ${maxLateMs} ms after the slot); ` + this.tracks.map((t) => {
       const c = this.counters.get(t)!;
       return `${t} sent ${c.sent} dropped ${c.dropped} failed ${c.failed} subs ${this.subs.get(t)!.length}`;
-    }).join("; ");
+    }).join("; ") + `; fetch served ${this.fetches.served} refused ${this.fetches.refused} failed ${this.fetches.failed} `
+      + `cancelled ${this.fetches.cancelled}`;
   }
 
   /** The session's QUIC datagram counters: what "sent" above handed to QUIC that never left or was lost. */
