@@ -4,12 +4,15 @@
 // with the FEC stage on, at most --max-abandoned blocks (0) abandoned or missing, at any loss; with
 // --drop-src P > 0 (the loss the publisher was started with) also source lost and blocks recovered.
 // --demo opens demo.html instead (Playa's default catalogBootstrap, no cb) and reads
-// the player's stats and fecStats() from it. Playwright comes from the Playa checkout
+// the player's stats and fecStats() from it. --bootstrap-clean runs Playa at the debug log level and
+// fails if its catalog bootstrap left the SUBSCRIBE plus Joining FETCH path: a `[catalog-bootstrap]
+// attempt failed` or `falling back` line, or the MSF-01 "nonconforming" error. The `[catalog-bootstrap]`
+// lines are printed apart from --console's tail. Playwright comes from the Playa checkout
 // (PLAYA=/path/to/moq-playa, after its pnpm install).
 //
 //   PLAYA=... node scripts/player-check.mjs --page http://127.0.0.1:8283 --url URL --ns NS --hash HEX
 //     [--fec 3] [--cb subscribe|auto] [--demo] [--drop-src P] [--max-abandoned N] [--min-frames N] [--secs 30]
-//     [--log warn] [--console 15] [--chrome /usr/bin/google-chrome]
+//     [--bootstrap-clean] [--log warn] [--console 15] [--chrome /usr/bin/google-chrome]
 
 import { createRequire } from "node:module";
 import { parseArgs } from "node:util";
@@ -22,7 +25,7 @@ const { values: a } = parseArgs({
     chrome: { type: "string", default: "/usr/bin/google-chrome" },
     demo: { type: "boolean", default: false }, "drop-src": { type: "string", default: "0" },
     "max-abandoned": { type: "string", default: "0" }, "min-frames": { type: "string", default: "1" },
-    console: { type: "string", default: "15" },
+    console: { type: "string", default: "15" }, "bootstrap-clean": { type: "boolean", default: false },
   },
 });
 if (!process.env.PLAYA || !a.page || !a.url || !a.ns) {
@@ -31,6 +34,7 @@ if (!process.env.PLAYA || !a.page || !a.url || !a.ns) {
 }
 const { chromium } = createRequire(`${process.env.PLAYA}/package.json`)("playwright");
 
+if (a["bootstrap-clean"]) a.log = "debug";
 const q = a.demo
   ? new URLSearchParams({ url: a.url, ns: a.ns, ver: "draft-18", log: a.log, fec: a.fec ? "1" : "0", rungs: a.fec || "0" })
   : new URLSearchParams({ url: a.url, ns: a.ns, v: "18", log: a.log, cb: a.cb });
@@ -68,6 +72,12 @@ if (a.fec !== "") {
 if (drop > 0) {
   checks.push(["fec.sourceLost > 0", (fec?.sourceLost ?? 0) > 0], ["fec.blocksRecovered > 0", (fec?.blocksRecovered ?? 0) > 0]);
 }
+const bootstrap = consoleLines.filter((l) => l.includes("[catalog-bootstrap]"));
+if (a["bootstrap-clean"]) {
+  const off = /\[catalog-bootstrap\] (attempt failed|falling back)|nonconforming/;
+  const seen = [...consoleLines, ...(run?.errors ?? []), ...(run?.demoLog ?? [])].filter((l) => off.test(l));
+  checks.push(["catalog bootstrap: no attempt failed, falling back or nonconforming", seen.length === 0]);
+}
 const failed = checks.filter(([, ok]) => !ok).map(([c]) => c);
 console.log(JSON.stringify({
   page: a.demo ? "demo.html" : `index.html cb=${a.cb}`, ok: failed.length === 0, failed,
@@ -84,6 +94,7 @@ console.log(JSON.stringify({
   firstDrawAtMs: draws[0] ?? null,
   gapsOver100msAt: draws.slice(1).map((t, i) => [Math.round(draws[i]), Math.round(t - draws[i])]).filter(([, g]) => g > 100),
   demoLog: run?.demoLog,
+  bootstrap: bootstrap.slice(0, 50),
   console: consoleLines.slice(-Number(a.console)),
 }, null, 1));
 process.exit(failed.length ? 1 : 0);
