@@ -5,8 +5,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { catalogFetch, type CatalogFetch } from "../src/fetch.ts";
-import { CATALOG_FETCH_GROUPS } from "../src/publisher.ts";
+import { CATALOG_FETCH_GROUPS, catalogFetch, type CatalogFetch } from "../src/fetch.ts";
 
 const at = (group: number, object: number) => ({ group: BigInt(group), object: BigInt(object) });
 const N = CATALOG_FETCH_GROUPS;

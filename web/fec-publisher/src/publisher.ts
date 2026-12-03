@@ -15,7 +15,7 @@ import type { MoqtConnection } from "@openmoq/webtransport";
 import { layoutBlock } from "fec-decoder/src/layout.ts";
 import { repairTrackName } from "fec-decoder/src/schedule.ts";
 import { connect } from "./connect.ts";
-import { catalogFetch, type FetchItem } from "./fetch.ts";
+import { CATALOG_FETCH_GROUPS, catalogFetch, type FetchItem } from "./fetch.ts";
 import { admits, describeFilter, filterWindow, Largest, requestedFilter, subscribeOkParams, type Location } from "./filter.ts";
 import type { MediaBlocks } from "./media.ts";
 import { plainObjects, type PlainObject } from "./plain.ts";
@@ -40,8 +40,7 @@ export const STOP_WAIT_MS = 2000;
 /** A block whose source starts more than this many ms after its slot is logged as LATE (default). */
 export const LATE_MS = 50;
 
-/** A catalog FETCH is answered from this many of the newest catalog groups; older ones are an unknown range. */
-export const CATALOG_FETCH_GROUPS = 16;
+export { CATALOG_FETCH_GROUPS };
 
 /** The catalog objects' Publisher Priority in a FETCH response: the Default Publisher Priority (§12.4). */
 const CATALOG_PRIORITY = 128;

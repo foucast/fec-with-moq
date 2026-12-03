@@ -6,6 +6,9 @@
 
 import type { Location } from "./filter.ts";
 
+/** A catalog FETCH is answered from this many of the newest catalog groups; older ones are an unknown range. */
+export const CATALOG_FETCH_GROUPS = 16;
+
 /** One item of the response stream, in the order it is sent: a group's object 0, or End of Unknown Range up to {group, 0}. */
 export interface FetchItem { group: bigint; unknown?: true }
 
