@@ -85,27 +85,31 @@ How it sends:
   subscription. A subscription closed while a datagram is written or a stream is opened doesn't
   affect the others; a stream opened for one that closed meanwhile is reset.
 - **The catalog's FETCH.** A FETCH for `catalog` (draft 18 §10.12), standalone or joining, relative
-  or absolute, is answered. A Joining FETCH's range comes from its subscription's Joining Location, the
-  Largest Location its SUBSCRIBE_OK carried, so the answer ends at the group before the one that
-  SUBSCRIBE started, whatever was sent since; a Joining FETCH that arrives while its subscription is
-  pending is answered as SUBSCRIBE_OK goes out. With no catalog group yet, or a Start after the Largest
-  Object, or an End before the Start, the answer is REQUEST_ERROR INVALID_RANGE. Otherwise FETCH_OK
-  carries the End Location asked for, or {Largest group, 1} if the range runs past it, and the response
-  stream holds object 0 of each catalog group asked for, from the last 16, in the requested group
-  order (GROUP_ORDER 2 descending, anything else ascending), then FIN. Older groups asked for are one
-  End of Unknown Range: first in ascending order, so the first object's Group ID Delta is relative to
-  the marker (§11.4.4.2, "Prior Group ID … the values from the End of Range indicator"), and last in
-  descending order. A write that fails resets the FETCH instead of ending it with FIN. A Joining FETCH
-  whose subscription has closed gets INVALID_JOINING_REQUEST_ID, and a FETCH for a track we don't publish
-  DOES_NOT_EXIST. The catalog is the same bytes in every group; if it ever changes during a run, the
-  last 16 groups need their own bytes kept. moqx normally answers a catalog FETCH from its own cache;
-  with `MOQX_CACHE=false` it sends a player's Joining FETCH on to the publisher as a standalone FETCH
-  of the group it reported, and Playa's default `catalogBootstrap` (`auto`, SUBSCRIBE plus a Joining
-  FETCH) joins through the publisher's answer. moqx `68fb30e` refuses a Joining FETCH that arrives
-  while its own upstream SUBSCRIBE is still pending; Playa then fetches that group with a standalone
-  FETCH, which reaches the publisher the same way. The STATS and DONE lines count them: `fetch served N refused N failed N
-  cancelled N`, cancelled being a FETCH the peer ended before the response did (Playa cancels its
-  FETCH when the subscription's newer group arrives first).
+  or absolute:
+  - **What is answered.** A Joining FETCH's range comes from its subscription's Joining Location, the
+    Largest Location its SUBSCRIBE_OK carried, so the answer ends at the group before the one that
+    SUBSCRIBE started, whatever was sent since; a Joining FETCH that arrives while its subscription is
+    pending is answered as SUBSCRIBE_OK goes out. FETCH_OK carries the End Location asked for, or
+    {Largest group, 1} if the range runs past it, and the response stream holds object 0 of each
+    catalog group asked for, from the last 16, in the requested group order (GROUP_ORDER 2
+    descending, anything else ascending), then FIN. Older groups asked for are one End of Unknown
+    Range: first in ascending order, so the first object's Group ID Delta is relative to the marker
+    (§11.4.4.2, "Prior Group ID … the values from the End of Range indicator"), and last in descending
+    order. A write that fails resets the FETCH instead of ending it with FIN. The catalog is the same
+    bytes in every group; if it ever changes during a run, the last 16 groups need their own bytes
+    kept.
+  - **The refusals.** REQUEST_ERROR INVALID_RANGE with no catalog group yet, a Start after the Largest
+    Object, or an End before the Start; INVALID_JOINING_REQUEST_ID for a Joining FETCH whose
+    subscription has closed; DOES_NOT_EXIST for a track we don't publish.
+  - **What moqx does** (seen on moqx `68fb30e`). moqx normally answers a catalog FETCH from its own
+    cache; with `MOQX_CACHE=false` it sends a player's Joining FETCH on to the publisher as a
+    standalone FETCH of the group it reported, and Playa's default `catalogBootstrap` (`auto`,
+    SUBSCRIBE plus a Joining FETCH) joins through the publisher's answer. It refuses a Joining FETCH
+    that arrives while its own upstream SUBSCRIBE is still pending; Playa then fetches that group with
+    a standalone FETCH, which reaches the publisher the same way.
+  - **The counters.** The STATS and DONE lines count the FETCHes: `fetch served N refused N failed N
+    cancelled N`, cancelled being a FETCH the peer ended before the response did (Playa cancels its
+    FETCH when the subscription's newer group arrives first).
 
 **Not here (yet):**
 
@@ -196,6 +200,7 @@ HASH=$(openssl x509 -in certs/cert.pem -outform der | sha256sum | cut -d' ' -f1)
 docker run -d --rm --name $MOQX -p 127.0.0.1:4473:4433/udp -v $RUN/certs:/certs:ro \
   -e MOQX_CERT=/certs/cert.pem -e MOQX_KEY=/certs/key.pem -e MOQX_PICO_ENABLE=false ghcr.io/openmoq/moqx:latest
 #    add -e MOQX_CACHE=false to send each FETCH on to the publisher instead of answering from moqx's cache
+#    (the catalog FETCH behaviour described above was seen on moqx 68fb30e; :latest may differ)
 # 3. a clip: AV1, 360p60, a key frame every 12 frames (a GOP is a block of 12)
 ffmpeg -f lavfi -i testsrc2=size=640x360:rate=60 -t 10 -c:v libsvtav1 -preset 10 -g 12 -crf 50 \
   -svtav1-params irefresh-type=2:pred-struct=1 -pix_fmt yuv420p clip.mp4
