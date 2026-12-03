@@ -234,7 +234,7 @@ datagram, no block was counted, the last counted block falls short of what `--se
 block period should reach from the first block after the last SUBSCRIBE_OK (`leastLastBlock`: 5 % and
 3 blocks of slack), a frame differs from the clip's, or a check it was asked for fails: `--expect-all` (every datagram sent arrived; at `--drop-src 0`),
 `--expect-recovered MIN` (at least MIN blocks recovered and none lost). `--catalog-fetch` also sends a
-relative Joining FETCH with the catalog SUBSCRIBE and takes the catalog from whichever delivers it
+relative Joining FETCH once the catalog's SUBSCRIBE_OK is in (not the pending-subscription path Playa uses) and takes the catalog from whichever delivers it
 first; it fails unless the FETCH brings the catalog group of the Joining Location, with the
 subscription's bytes and a FIN (or, when SUBSCRIBE_OK carried no Largest Location, unless it is refused
 with INVALID_RANGE). Started while another subscriber holds the catalog, through moqx with
