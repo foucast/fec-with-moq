@@ -574,7 +574,8 @@ test("catalog FETCH: a failed write resets the FETCH, never FIN; a peer's cancel
 });
 
 test("catalog FETCH: the response's bytes, worked out by hand from draft 18 §11.4.4", async () => {
-  const n = CATALOG_FETCH_GROUPS + 1;
+  // groups 0..17, the last 16 held (2..17): the marker's group then differs from any delta to it
+  const n = CATALOG_FETCH_GROUPS + 2;
   const { c, pub } = await catalogPub(n);
   // FETCH_HEADER: Type 0x05, Request ID; one-byte vi64s below 128 (§1.4.1)
   // End of Unknown Range: Serialization Flags 0x10C as a two-byte vi64 (0x81 0x0C), Group, Object,
@@ -586,12 +587,13 @@ test("catalog FETCH: the response's bytes, worked out by hand from draft 18 §11
   const asc = c.standalone("catalog", [0, 0], [n, 0]);
   const desc = c.standalone("catalog", [0, 0], [n, 0], { order: 2n });
   await settle();
-  // ascending: the marker first, at {0, 0}; group 1 then follows the marker with delta 1 - 0 - 1 = 0, and so each next group
-  assert.deepEqual(c.fetches.get(asc)!.bytes, [0x05, Number(asc), 0x81, 0x0c, 0, 0, 0,
-    ...Array.from({ length: n - 1 }, () => object(0)).flat()]);
-  // descending: the first object carries its absolute group (16), each next one the delta 16 - 15 - 1 = 0; the marker last
+  // ascending: the marker first, at {1, 0}; group 2 then follows the marker with delta 2 - 1 - 1 = 0, and so each next group
+  assert.deepEqual(c.fetches.get(asc)!.bytes, [0x05, Number(asc), 0x81, 0x0c, 1, 0, 0,
+    ...Array.from({ length: n - 2 }, () => object(0)).flat()]);
+  // descending: the first object carries its absolute group (17), each next one the delta 17 - 16 - 1 = 0; the marker last,
+  // with its absolute Group 0 (a delta from group 2 would be 2 - 0 - 1 = 1)
   assert.deepEqual(c.fetches.get(desc)!.bytes, [0x05, Number(desc), ...object(n - 1),
-    ...Array.from({ length: n - 2 }, () => object(0)).flat(), 0x81, 0x0c, 0, 0, 0]);
+    ...Array.from({ length: n - 3 }, () => object(0)).flat(), 0x81, 0x0c, 0, 0, 0]);
   assert.deepEqual(c.fetches.get(asc)!.ok!.endLocation, { group: BigInt(n - 1), object: 1n });
   await pub.stop();
 });
