@@ -1886,10 +1886,11 @@ def main():
     common(q)
     q.add_argument("--gap", type=float, default=0.2, help="seconds between blocks")
     q.add_argument("--gate-file", required=True)
-    q.add_argument("--keepalive", type=float, default=0, metavar="SEC",
+    q.add_argument("--keepalive", type=float, default=5, metavar="SEC",
                    help="QUIC keep-alive (PING) interval, so a session idling until the gate opens isn't "
-                        "dropped on the relay's idle timeout; 0 (default) = off, as before. Whatever "
-                        "this is, a dead session ends the publisher (SESSION-DEAD, exit status 4)")
+                        "dropped on the 30 s QUIC idle timeout (aiomoqt 0.15 / aiopquic 0.8 drop an "
+                        "idle publisher after about 31 s); default 5, 0 = off. Whatever this is, a "
+                        "dead session ends the publisher (SESSION-DEAD, exit status 4)")
     q.add_argument("--gop-frames", type=int, default=0, metavar="N",
                    help="with --media: frames per GOP, a multiple of --objects; each GOP is one MoQ "
                         "group of N / --objects blocks (default: --objects, a block per group)")
