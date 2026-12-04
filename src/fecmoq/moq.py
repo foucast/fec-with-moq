@@ -463,12 +463,13 @@ class RepairTrack(PublishedTrack):
 
 def lane_item(group_id, object_id, payload, extensions, group_start, born) -> tuple:
     """One replayed item for an aiomoqt SendLane, as FanoutDelivery.write builds it
-    (0.14.1+: group, cost, live, born, object, payload, extensions, group start, shared
-    encoding cache). A replay is not live, so it doesn't count against the lane's byte
-    bound. tests/test_aiomoqt_compat.py checks the shape against aiomoqt's own."""
+    (0.15+: group, cost, live, born, object, payload, extensions, group start, shared
+    encoding cache, end of group). A replay is not live, so it doesn't count against the
+    lane's byte bound, and it never ends its group itself.
+    tests/test_aiomoqt_compat.py checks the shape against aiomoqt's own."""
     from aiomoqt.delivery import retained_object_bytes
     return (group_id, retained_object_bytes(payload, extensions), False, born, object_id,
-            payload, extensions, group_start, None)
+            payload, extensions, group_start, None, False)
 
 
 def _swap_delivery(track, sub, delivery) -> None:
@@ -605,9 +606,10 @@ class SubgroupByKeyDelivery(SubgroupDelivery):
             self._header = None
 
     async def write(self, group_id, object_id, payload, *, extensions=None, group_start=False,
-                    encoded=None):
+                    encoded=None, end_of_group=False):
         # encoded: aiomoqt 0.13.2+'s shared per-object encoding cache; this delivery
-        # encodes per stream itself.
+        # encodes per stream itself. end_of_group (0.15+): the object ends its group, so its
+        # stream closes after it, as end_group() would.
         if callable(extensions):
             extensions = extensions(self.session)
         sg = self._subgroup_of(group_id, object_id)
@@ -626,6 +628,8 @@ class SubgroupByKeyDelivery(SubgroupDelivery):
         self._note_largest(group_id, object_id)
         self.objects_sent += 1
         self.bytes_sent += len(payload)
+        if end_of_group:
+            self.end_group()
         return True
 
 
@@ -680,7 +684,7 @@ EOG_ONLY = {"fecmoq-end-of-group-only": True}
 
 class EogDatagramDelivery(SubgroupDelivery):
     async def write(self, group_id, object_id, payload, *, extensions=None, group_start=False,
-                    encoded=None):
+                    encoded=None, end_of_group=False):
         if extensions is EOG_ONLY or (isinstance(extensions, dict) and "fecmoq-end-of-group-only" in extensions):
             from aiomoqt.messages.data import ObjectDatagram
             from aiomoqt.types import ObjectStatus
@@ -705,7 +709,8 @@ class EogDatagramDelivery(SubgroupDelivery):
             self.bytes_sent += len(payload)
             return True
         return await super().write(group_id, object_id, payload, extensions=extensions,
-                                   group_start=group_start, encoded=encoded)
+                                   group_start=group_start, encoded=encoded,
+                                   end_of_group=end_of_group)
 
 
 # --- FETCH answered by the publisher (relay_fec --serve-fetch, the default) ---------------

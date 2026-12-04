@@ -19,8 +19,10 @@ python3 -m venv .venv
 pip install -q --upgrade pip
 
 # Editable so edits under vendor/aiomoqt take effect without reinstalling.
-# aiopquic, certifi and sortedcontainers come from PyPI as its dependencies.
-pip install -e "./vendor/aiomoqt[test,examples]"
+# certifi and sortedcontainers come from PyPI as its dependencies. aiopquic is pinned to the
+# release this code is tested with: 0.8.0rc3, the first with per-connection congestion
+# control (aiomoqt 0.15.0rc3 requires >= 0.8.0rc3).
+pip install -e "./vendor/aiomoqt[test,examples]" "aiopquic==0.8.0rc3"
 pip install -e ".[dev]"
 
 echo

@@ -34,7 +34,8 @@ def encode_properties_d18(props: dict) -> bytes:
     from aiomoqt.messages.base import MOQTMessage
     from aiomoqt.utils.buffer import Buffer
     buf = Buffer(capacity=256, vi64=True)
-    MOQTMessage._extensions_encode(buf, props, with_length=False, delta=True)
+    # aiomoqt 0.15 always encodes property types as deltas (draft 16+); 0.14 needed delta=True.
+    MOQTMessage._extensions_encode(buf, props, with_length=False)
     return bytes(buf.data[:buf.tell()])
 
 
