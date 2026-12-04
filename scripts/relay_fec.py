@@ -98,16 +98,29 @@ def congestion_control(a):
     window to about 8 packets with no loss and stalls the feed for tens of seconds, which cubic
     and newreno were not seen to do; otherwise None, aiomoqt's default (bbr).
 
-    Coarser than we'd like: aiopquic sets the controller only as the picoquic context's default
-    (picoquic_set_default_congestion_algorithm), so it covers every connection the process opens.
-    picoquic can also set it per connection (picoquic_set_congestion_algorithm), but neither
-    aiopquic nor aiomoqt exposes that. With it, cubic could go on the TS ingest connection alone
-    instead of on the whole process; worth asking upstream for."""
+    It is set on this session's connection only (set_congestion_control()), not as the picoquic
+    context's default for every connection the process opens. Per-connection control exists in
+    aiopquic 0.8 and aiomoqt 0.15 (session.set_congestion_control_algorithm()), thanks to
+    Giovanni Marzot; before, aiopquic could only set the context's default."""
     if getattr(a, "cc", None):
         return a.cc, "set on the command line"
     if a.role == "pub" and getattr(a, "ts", ""):
         return "cubic", "default for a TS publisher; --cc bbr or newreno to change it"
     return None, "aiomoqt's default, bbr"
+
+
+def set_congestion_control(session, a):
+    """Put this connection on a.cc (congestion_control()), right after it connects. Exits when
+    aiomoqt cannot, rather than running on a controller nobody chose."""
+    if not a.cc:
+        return
+    setter = getattr(session, "set_congestion_control_algorithm", None)
+    if setter is None:
+        sys.exit(f"--cc {a.cc}: this aiomoqt cannot set congestion control per connection "
+                 f"(needs aiomoqt >= 0.15 with aiopquic >= 0.8)")
+    if not setter(a.cc):
+        sys.exit(f"--cc {a.cc}: not applied to the connection (closed, or its TX event ring full)")
+    say(f"congestion control on this connection: {a.cc} ({a.cc_why})")
 
 
 def client_for(a):
@@ -128,7 +141,7 @@ def client_for(a):
         ka = getattr(a, "keepalive", 0) or None
         return MOQTClient(r.host, r.port, path=r.path or "", use_quic=False,
                           supported_drafts=a.draft, verify_tls=not a.insecure, qlog_dir=qlog or None,
-                          keep_alive_interval=ka, congestion_control_algorithm=getattr(a, "cc", None))
+                          keep_alive_interval=ka)
     # --qlog-dir: picoquic writes a qlog of this connection (every frame, incl. the
     # MAX_STREAMS credit a subscriber grants). Diagnostic runs only: it costs CPU.
     qlog = getattr(a, "qlog_dir", None)
@@ -141,7 +154,7 @@ def client_for(a):
     ka = getattr(a, "keepalive", 0) or None     # QUIC PING interval; keeps an idle session (gate wait) up
     return MOQTClient(r.host, r.port, path=path, use_quic=True,
                       supported_drafts=a.draft, verify_tls=not a.insecure, qlog_dir=qlog or None,
-                      keep_alive_interval=ka, congestion_control_algorithm=getattr(a, "cc", None))
+                      keep_alive_interval=ka)
 
 
 # --------------------------------------------------------------------- publisher
@@ -714,6 +727,7 @@ async def run_pub(a):
             f"{' +end-of-unknown-range' if beyond else ''} in {1e3 * (time.monotonic() - t):.1f} ms")
 
     async with client_for(a).connect() as session:
+        set_congestion_control(session, a)
         await session.client_session_init()
         session.register_handler(MOQTMessageType.SUBSCRIBE, on_subscribe)
         if a.serve_fetch:
@@ -1032,6 +1046,7 @@ async def run_sub(a):
     tracks = {}
     done_t = {}        # track -> when its PUBLISH_DONE arrived
     async with client_for(a).connect() as session:
+        set_congestion_control(session, a)
         await session.client_session_init()
         # Record every incoming subgroup stream (stream id, alias, group, subgroup). Wraps
         # the session's own admission method on this instance only; aiomoqt is unchanged.
@@ -1862,8 +1877,8 @@ def main():
         q.add_argument("--rungs", type=rungs_arg, default=[0.15, 0.15, 0.15])
         q.add_argument("--cc", default=None,
                        choices=["bbr", "bbr1", "cubic", "dcubic", "newreno", "fast", "prague"],
-                       help="picoquic congestion controller for this connection (aiomoqt's "
-                            "congestion_control_algorithm). Unset: cubic for a TS publisher (pub "
+                       help="picoquic congestion controller for this connection (set on the "
+                            "connection once it is up). Unset: cubic for a TS publisher (pub "
                             "--ts; its bbr can stall without loss), aiomoqt's default bbr otherwise")
         q.add_argument("--debug", action="store_true")
 

@@ -951,3 +951,42 @@ def test_ts_publisher_defaults_to_cubic():
     assert rf.congestion_control(NS(role="pub", ts="in.ts", cc="newreno"))[0] == "newreno"
     assert rf.congestion_control(NS(role="pub", ts="", cc=None))[0] is None
     assert rf.congestion_control(NS(role="sub", cc=None))[0] is None
+
+
+def test_congestion_control_is_set_on_the_connection():
+    # aiopquic 0.8 / aiomoqt 0.15: the controller goes on this session's connection
+    # (session.set_congestion_control_algorithm), not on the context's default; the client
+    # is created without one, and a setter that cannot apply it ends the run
+    import importlib.util
+    import inspect
+    import sys
+    from types import SimpleNamespace as NS
+    import pytest
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    sys.path[:0] = [os.path.join(root, "src"), os.path.join(root, "vendor", "aiomoqt")]
+    spec = importlib.util.spec_from_file_location("relay_fec", os.path.join(root, "scripts", "relay_fec.py"))
+    rf = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(rf)
+
+    class Session:
+        def __init__(self, ok=True):
+            self.ok, self.calls = ok, []
+
+        def set_congestion_control_algorithm(self, name, options=None):
+            self.calls.append(name)
+            return self.ok
+
+    s = Session()
+    rf.set_congestion_control(s, NS(cc="cubic", cc_why="default for a TS publisher"))
+    assert s.calls == ["cubic"]
+    s = Session()
+    rf.set_congestion_control(s, NS(cc=None, cc_why="aiomoqt's default, bbr"))
+    assert s.calls == []                         # nothing chosen: aiomoqt's default stays
+    with pytest.raises(SystemExit, match="not applied"):
+        rf.set_congestion_control(Session(ok=False), NS(cc="bbr", cc_why="set on the command line"))
+    with pytest.raises(SystemExit, match="per connection"):
+        rf.set_congestion_control(object(), NS(cc="bbr", cc_why="set on the command line"))
+    assert "congestion_control_algorithm=" not in inspect.getsource(rf.client_for)
+    from aiomoqt.protocol import MOQTSessionQuic, MOQTSessionWTClient
+    for cls in (MOQTSessionQuic, MOQTSessionWTClient):  # raw QUIC and WebTransport publishers
+        assert callable(getattr(cls, "set_congestion_control_algorithm", None))
