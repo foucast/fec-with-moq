@@ -89,6 +89,10 @@ def test_release_after_source(monkeypatch, policy):
     async def go():
         await sch.release_after_source(4, _Out())
         await asyncio.wait_for(sch.wait_source_out(4), 1.0)
+    # The sent wait's first poll imports aiopquic's binding; on a cold run that import alone
+    # can outlast the 0.2 s cap and count as a timeout. A publisher has it loaded long before
+    # its first block, so load it here too.
+    import aiopquic._binding._transport  # noqa: F401
     sch.has_source = True
     asyncio.run(go())
     assert sch.last_out == 4
