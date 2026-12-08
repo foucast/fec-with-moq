@@ -416,6 +416,59 @@ class PrioSubscribedTrack(SubscribedTrack):
 _Size = Size     # the name the arrivals pickles of earlier runs refer to
 
 
+async def serve_fetch(session, msg, fetcher, joins, schedule, fetch_stats):
+    """Repair by FETCH (design note 5.5), standalone or joining, for the source track, the
+    mirror and every rung, and the catalog's newest groups (CatalogHistory). Whatever is not
+    ours (an unknown name, a joining FETCH for no subscription of ours) gets aiomoqt's own
+    refusal. run_pub's FETCH handler: fetcher(session, name) is the track's FetchServer (None
+    if not ours), joins maps a SUBSCRIBE's request id to (track name, its Joining Location),
+    schedule says when the media has ended, fetch_stats counts the outcomes."""
+    from aiomoqt.types import FetchType
+    try:
+        ftype = FetchType(msg.fetch_type).name.lower()
+    except ValueError:
+        ftype = str(msg.fetch_type)
+    joining = msg.fetch_type in (FetchType.RELATIVE_JOINING, FetchType.ABSOLUTE_JOINING)
+    if joining:
+        name, anchor = joins.get(msg.joining_request_id, (None, None))
+    else:
+        name = (msg.track_name or b"").decode()
+    fs = fetcher(session, name) if name else None
+    if fs is None:
+        fetch_stats["refused"] += 1
+        say(f"FETCH-REFUSED wall={time.time():.3f} {name} type={ftype}")
+        await session._handle_fetch(msg)
+        return
+    if joining:
+        # A SUBSCRIBE that came before the first catalog group has no Joining Location:
+        # INVALID_RANGE, as the TypeScript publisher answers; the subscription brings group 0
+        fs._sub_for(session).joining[msg.joining_request_id] = anchor
+    # the catalog is sent for the whole run: its FETCH never ends the track
+    fs._done = name != "catalog" and schedule.last_out >= schedule.n_blocks - 1
+    fs._history.last = None
+    t = time.monotonic()
+    try:
+        await fs._on_fetch(session, msg)
+    except Exception as exc:                # noqa: BLE001  the relay may cancel it
+        fetch_stats["failed"] += 1
+        say(f"FETCH-FAILED wall={time.time():.3f} {name} type={ftype}: {exc!r}")
+        return
+    last = fs._history.last
+    if last is None:                         # refused by aiomoqt's range checks
+        fetch_stats["refused"] += 1
+        say(f"FETCH-REFUSED wall={time.time():.3f} {name} type={ftype} "
+            f"start={getattr(msg, 'start_group', None)}.{getattr(msg, 'start_object', None)} "
+            f"largest={fs._largest}")
+        return
+    n, beyond, start, end = last
+    fetch_stats["served"] += 1
+    fetch_stats["objects"] += n
+    fetch_stats["beyond_window"] += beyond
+    say(f"FETCH-SERVED wall={time.time():.3f} {name} type={ftype} "
+        f"{start[0]}.{start[1]}-{end[0]}.{min(end[1], 99999)} objects={n}"
+        f"{' +end-of-unknown-range' if beyond else ''} in {1e3 * (time.monotonic() - t):.1f} ms")
+
+
 async def run_pub(a):
     """Announce the namespace, then serve each upstream SUBSCRIBE from the relay
     with ONE session-level handler that dispatches on track name -- the same shape
@@ -713,54 +766,7 @@ async def run_pub(a):
         return fetchers[name]
 
     async def on_fetch(session, msg):
-        """Repair by FETCH (design note 5.5), standalone or joining, for the source track, the
-        mirror and every rung, and the catalog's newest groups (CatalogHistory). Whatever is not
-        ours (an unknown name, a joining FETCH for no subscription of ours) gets aiomoqt's own
-        refusal."""
-        from aiomoqt.types import FetchType
-        try:
-            ftype = FetchType(msg.fetch_type).name.lower()
-        except ValueError:
-            ftype = str(msg.fetch_type)
-        joining = msg.fetch_type in (FetchType.RELATIVE_JOINING, FetchType.ABSOLUTE_JOINING)
-        if joining:
-            name, anchor = joins.get(msg.joining_request_id, (None, None))
-        else:
-            name = (msg.track_name or b"").decode()
-        fs = fetcher(session, name) if name else None
-        if fs is None:
-            fetch_stats["refused"] += 1
-            say(f"FETCH-REFUSED wall={time.time():.3f} {name} type={ftype}")
-            await session._handle_fetch(msg)
-            return
-        if joining:
-            # A SUBSCRIBE that came before the first catalog group has no Joining Location:
-            # INVALID_RANGE, as the TypeScript publisher answers; the subscription brings group 0
-            fs._sub_for(session).joining[msg.joining_request_id] = anchor
-        # the catalog is sent for the whole run: its FETCH never ends the track
-        fs._done = name != "catalog" and schedule.last_out >= schedule.n_blocks - 1
-        fs._history.last = None
-        t = time.monotonic()
-        try:
-            await fs._on_fetch(session, msg)
-        except Exception as exc:                # noqa: BLE001  the relay may cancel it
-            fetch_stats["failed"] += 1
-            say(f"FETCH-FAILED wall={time.time():.3f} {name} type={ftype}: {exc!r}")
-            return
-        last = fs._history.last
-        if last is None:                         # refused by aiomoqt's range checks
-            fetch_stats["refused"] += 1
-            say(f"FETCH-REFUSED wall={time.time():.3f} {name} type={ftype} "
-                f"start={getattr(msg, 'start_group', None)}.{getattr(msg, 'start_object', None)} "
-                f"largest={fs._largest}")
-            return
-        n, beyond, start, end = last
-        fetch_stats["served"] += 1
-        fetch_stats["objects"] += n
-        fetch_stats["beyond_window"] += beyond
-        say(f"FETCH-SERVED wall={time.time():.3f} {name} type={ftype} "
-            f"{start[0]}.{start[1]}-{end[0]}.{min(end[1], 99999)} objects={n}"
-            f"{' +end-of-unknown-range' if beyond else ''} in {1e3 * (time.monotonic() - t):.1f} ms")
+        await serve_fetch(session, msg, fetcher, joins, schedule, fetch_stats)
 
     async with client_for(a).connect() as session:
         set_congestion_control(session, a)

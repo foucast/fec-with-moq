@@ -247,3 +247,70 @@ def test_server_absolute_joining_after_the_joining_location_is_invalid_range(rf)
     fs = server(rf, 4)
     assert run(fs, joining(1, 2, absolute=True), anchor=(2, 0)) == {"end": [2, 1], "eot": 0, "items": [2]}
     assert run(fs, joining(1, 3, absolute=True), anchor=(2, 0)) == invalid_range()
+
+
+# --- relay_fec.py's FETCH handler (serve_fetch): what it adds around aiomoqt's FETCH code ------
+
+def standalone_for(track, start, end):
+    m = standalone(start, end)
+    m.track_name = track.encode()
+    return m
+
+
+def served(rf, fetchers, msg, joins=None, schedule=None):
+    """FETCH msg through serve_fetch with these FetchServers: (error code) or (End Location,
+    items, EOT), as run()."""
+    s = Session()
+    stats = {"refused": 0, "failed": 0, "served": 0, "objects": 0, "beyond_window": 0}
+    sch = schedule or SimpleNamespace(last_out=0, n_blocks=10)
+    asyncio.run(rf.serve_fetch(s, msg, lambda _session, name: fetchers.get(name), joins or {}, sch, stats))
+    if s.error is not None:
+        return s.error
+    items = [f"?{o.group_id}" if o.end_of_range else (o.group_id, o.object_id) for o in s.objects]
+    return {"end": s.ok[0], "eot": s.ok[1], "items": items}
+
+
+@pytest.fixture
+def isal_env(monkeypatch):
+    monkeypatch.setenv("FECMOQ_CODER", "isal")
+    monkeypatch.delenv("FECMOQ_ENCODE", raising=False)
+
+
+@pytest.mark.parametrize("kind", ["source", "repair"])
+def test_serve_fetch_catalog_never_ends_the_track_media_does(rf, isal_env, kind):
+    # The catalog is sent for the whole run: once the media schedule has ended, a catalog FETCH
+    # reaching the Largest Object still says End of Track 0 (as the TS publisher), while a FETCH
+    # for a media or repair track in the same state says 1.
+    import fecmoq.moq as fmoq
+    sch = fmoq.BlockSchedule(seed=7, n_blocks=3, n_objects=4, gap_s=0.01, rung_fracs=(0.15,))
+    sch.last_out = sch.n_blocks - 1                     # every block is out: the media has ended
+    spec = (fmoq.FetchSpec(kind="source", source_mapping="datagram") if kind == "source"
+            else fmoq.FetchSpec(kind="repair", rung=1))
+    media = fmoq.FetchServer(None, "media", fmoq.ScheduleHistory(sch, spec, window_blocks=10))
+    media._stream_band = lambda *a, **k: 0
+    media._track_properties = lambda *a, **k: None
+    fetchers = {"catalog": server(rf, 4), "media": media}
+    largest = media._largest
+    got = served(rf, fetchers, standalone_for("media", [0, 0], [largest[0] + 5, 0]), schedule=sch)
+    assert got["eot"] == 1 and got["end"] == [largest[0], largest[1] + 1]
+    got = served(rf, fetchers, standalone_for("catalog", [0, 0], [10, 0]), schedule=sch)
+    assert got == {"end": [3, 1], "eot": 0, "items": [(g, 0) for g in range(4)]}
+    # a Joining FETCH to the catalog's Largest Object: no End of Track either
+    got = served(rf, fetchers, joining(1, 0, absolute=True), joins={1: ("catalog", (3, 0))}, schedule=sch)
+    assert got == {"end": [3, 1], "eot": 0, "items": [(g, 0) for g in range(4)]}
+
+
+def test_serve_fetch_joining_before_catalog_group_0_is_invalid_range(rf):
+    # The relay's catalog SUBSCRIBE came before group 0, so it has no Joining Location: run_pub
+    # records (name, the Largest Location then) = ("catalog", None). Its Joining FETCH is
+    # INVALID_RANGE (as the TS publisher; the subscription brings group 0), also once group 0
+    # has gone out since -- not answered from the Largest Location at FETCH time.
+    fs = server(rf, 0)
+    joins = {1: ("catalog", None)}
+    assert served(rf, {"catalog": fs}, joining(1, 0), joins=joins) == invalid_range()
+    fs._history.group = 0                                 # group 0 sent after the SUBSCRIBE
+    assert served(rf, {"catalog": fs}, joining(1, 0), joins=joins) == invalid_range()
+    assert served(rf, {"catalog": fs}, joining(1, 0, absolute=True), joins=joins) == invalid_range()
+    # a SUBSCRIBE after group 0 joins at it as before
+    assert served(rf, {"catalog": fs}, joining(2, 0), joins={2: ("catalog", (0, 0))}) == {
+        "end": [0, 1], "eot": 0, "items": [(0, 0)]}
