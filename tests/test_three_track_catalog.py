@@ -157,11 +157,11 @@ def test_catalog_is_sent_again_as_new_groups():
     assert len(writes) >= 3
     assert [w[0] for w in writes] == list(range(len(writes)))
     assert all(w[1:] == (0, b"{}", True) for w in writes)
-    # a FETCH (Playa's Joining FETCH) gets the latest group, the older ones as one End of Range
+    # a FETCH (Playa's Joining FETCH) gets every group sent so far (fewer than 16): the range
+    # rules are tests/test_catalog_fetch.py's
     assert hist.largest() == (len(writes) - 1, 0)
     objs = hist.fetch((0, 0), (len(writes) - 1, 0))
-    assert objs[0].end_of_range and (objs[0].group_id, objs[0].object_id) == (len(writes) - 2, 0)
-    assert [(o.group_id, o.object_id, o.payload) for o in objs[1:]] == [(len(writes) - 1, 0, b"{}")]
+    assert [(o.group_id, o.object_id, o.payload) for o in objs] == [(g, 0, b"{}") for g in range(len(writes))]
 
 
 def test_send_records_are_trimmed_to_a_window():

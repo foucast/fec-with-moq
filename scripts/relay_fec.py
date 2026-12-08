@@ -68,6 +68,7 @@ from aiomoqt.utils.url import parse_relay_url  # noqa: E402
 import fecmoq.moq as fmoq  # noqa: E402
 import fecmoq.symbols as fsym  # noqa: E402
 from fecmoq.arrivals import Arrivals, Size  # noqa: E402
+from fecmoq.catalog_fetch import CATALOG_FETCH_GROUPS, catalog_fetch  # noqa: E402
 from fecmoq.codec import Coder  # noqa: E402
 from fecmoq.moq import SOURCE_TRACK, make_block, repair_track_name, rung_slices  # noqa: E402
 from aiomoqt.delivery import StreamMapping  # noqa: E402
@@ -308,13 +309,13 @@ class CatalogPublished(fmoq.PublishedTrack):
 
 
 class CatalogHistory:
-    """aiomoqt's ObjectHistory interface (as fmoq.ScheduleHistory) for the catalog: it holds the
-    latest group CatalogPublished sent, so a FETCH for the catalog -- the Joining FETCH that
-    Playa's default catalogBootstrap ('auto', MSF-01 section 5) sends with its SUBSCRIBE -- is
-    answered with the current catalog. Older groups have left: End of Unknown Range."""
+    """aiomoqt's ObjectHistory interface (as fmoq.ScheduleHistory) for the catalog, served through
+    a CatalogFetchServer. CatalogPublished sends the same blob as object 0 of every group, so the
+    group ids are all it keeps: the latest group sent, and with it the newest `held` groups a FETCH
+    is answered from. The range rules are catalog_fetch's, the TypeScript publisher's."""
 
-    def __init__(self, blob: bytes, priority: int = 128):
-        self.blob, self.priority = blob, priority
+    def __init__(self, blob: bytes, priority: int = 128, held: int = CATALOG_FETCH_GROUPS):
+        self.blob, self.priority, self.held = blob, priority, held
         self.group = None                 # the latest group sent; None before the first
         self.last = None                  # (objects, markers, first, last) of the last fetch()
 
@@ -323,29 +324,64 @@ class CatalogHistory:
 
     @property
     def evicted_through(self):
-        return (self.group - 1, 0) if self.group else None
+        if self.group is None or self.group < self.held:
+            return None
+        return (self.group - self.held, 0)
 
     def last_object(self, group_id: int):
-        return 0 if group_id == self.group else None
+        if self.group is None or not self.group - self.held < group_id <= self.group:
+            return None
+        return 0
 
     def fetch(self, start, end, session=None, *, descending=False, lost_marker=None):
+        """FetchObjects from start to end, both (group, object) and inclusive, as aiomoqt's
+        ObjectHistory.fetch is called: catalog_fetch's items for the same range."""
         from aiomoqt.messages.data import FETCH_FLAGS_END_UNKNOWN, FetchObject
         from aiomoqt.types import ObjectStatus
-        out, lost = [], None
-        through = self.evicted_through
-        if through is not None and start <= through:
-            lost = min(through, end)
-        if self.group is not None and start <= (self.group, 0) <= end:
-            out.append(FetchObject(group_id=self.group, subgroup_id=0, object_id=0,
-                                   publisher_priority=self.priority, payload=self.blob,
-                                   status=ObjectStatus.NORMAL, datagram=False))
-        n = len(out)
-        if lost is not None:
-            out.insert(len(out) if descending else 0,
-                       FetchObject(group_id=lost[0], object_id=lost[1],
-                                   end_of_range=lost_marker or FETCH_FLAGS_END_UNKNOWN))
-        self.last = (n, int(lost is not None), start, end)
+        # an inclusive end in group g takes g's object 0: the whole group g in the FETCH encoding
+        r = catalog_fetch(start, (end[0], 0), self.group, self.held, descending)
+        out = []
+        for g, unknown in r.get("items", []):
+            if unknown:
+                out.append(FetchObject(group_id=g, object_id=0,
+                                       end_of_range=lost_marker or FETCH_FLAGS_END_UNKNOWN))
+            else:
+                out.append(FetchObject(group_id=g, subgroup_id=0, object_id=0,
+                                       publisher_priority=self.priority, payload=self.blob,
+                                       status=ObjectStatus.NORMAL, datagram=False))
+        markers = sum(1 for _, unknown in r.get("items", []) if unknown)
+        self.last = (len(out) - markers, markers, start, end)
         return out
+
+
+class CatalogFetchServer(fmoq.FetchServer):
+    """The catalog's FETCH, answered as the TypeScript publisher answers it (catalog_fetch):
+    REQUEST_ERROR INVALID_RANGE before the first group, for a Start after the Largest Object and
+    for an End before the Start, and FETCH_OK's End Location from the same rules. aiomoqt's
+    ObjectHistory interface can neither refuse a FETCH nor set the End Location: both come from
+    PublishedTrack._fetch_range, so this overrides it. A Joining FETCH's range is still resolved
+    by aiomoqt against the subscription's Joining Location."""
+
+    def _fetch_range(self, session, msg):
+        from aiomoqt.messages.fetch import _is_joining
+        from aiomoqt.track import _FetchRefused
+        from aiomoqt.types import RequestErrorCode
+        if session._profile.fetch_location_filter:      # draft 20+: aiomoqt's LOCATION_FILTER rules
+            return super()._fetch_range(session, msg)
+        if _is_joining(msg.fetch_type):
+            start, _, end = super()._fetch_range(session, msg)
+        else:
+            start = (msg.start_group or 0, msg.start_object or 0)
+            end = (msg.end_group or 0, msg.end_object or 0)
+        largest = self._history.largest()
+        r = catalog_fetch(start, end, None if largest is None else largest[0], self._history.held,
+                          False)
+        if "invalid" in r:
+            raise _FetchRefused(RequestErrorCode.INVALID_RANGE, r["invalid"])
+        # the last Location served, inclusive; at least the start, so an empty range ([3.2, 3.2)
+        # or [3.1, 3.5)) is FETCH_OK and no objects, not aiomoqt's "start after" refusal
+        last = (end[0], 1 << 62) if end[1] == 0 else (end[0], end[1] - 1)
+        return start, max(start, min(last, largest)), r["end"]
 
 
 class PrioSubscribedTrack(SubscribedTrack):
@@ -669,7 +705,7 @@ async def run_pub(a):
 
     def fetcher(session, name):
         if name not in fetchers and name == "catalog" and catalog_history is not None:
-            fetchers[name] = fmoq.FetchServer(session, name, catalog_history)
+            fetchers[name] = CatalogFetchServer(session, name, catalog_history)
         if name not in fetchers:
             spec, prio = fetch_spec(name)
             fetchers[name] = spec and fmoq.FetchServer(
@@ -678,7 +714,7 @@ async def run_pub(a):
 
     async def on_fetch(session, msg):
         """Repair by FETCH (design note 5.5), standalone or joining, for the source track, the
-        mirror and every rung, and the catalog's latest group (CatalogHistory). Whatever is not
+        mirror and every rung, and the catalog's newest groups (CatalogHistory). Whatever is not
         ours (an unknown name, a joining FETCH for no subscription of ours) gets aiomoqt's own
         refusal."""
         from aiomoqt.types import FetchType
@@ -698,11 +734,11 @@ async def run_pub(a):
             await session._handle_fetch(msg)
             return
         if joining:
-            if anchor is None and name == "catalog":
-                # SUBSCRIBE came before the first catalog group was sent: join at the latest now
-                anchor = fs._largest
+            # A SUBSCRIBE that came before the first catalog group has no Joining Location:
+            # INVALID_RANGE, as the TypeScript publisher answers; the subscription brings group 0
             fs._sub_for(session).joining[msg.joining_request_id] = anchor
-        fs._done = schedule.last_out >= schedule.n_blocks - 1
+        # the catalog is sent for the whole run: its FETCH never ends the track
+        fs._done = name != "catalog" and schedule.last_out >= schedule.n_blocks - 1
         fs._history.last = None
         t = time.monotonic()
         try:

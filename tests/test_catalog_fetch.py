@@ -1,0 +1,249 @@
+"""The catalog FETCH answered as the TypeScript publisher answers it (issue #13).
+
+The first part mirrors web/fec-publisher/test/fetch.test.ts case for case -- same inputs, same
+items, same End Location or refusal -- against fecmoq.catalog_fetch, so a change on either side
+shows up as a mismatch. Each test names the TS test it mirrors.
+
+The second part runs relay_fec.py's CatalogHistory and CatalogFetchServer through aiomoqt's own
+FETCH code (PublishedTrack._on_fetch) with a recording session, for the cases of the "catalog
+FETCH" tests in web/fec-publisher/test/publisher.test.ts that concern the range.
+"""
+import asyncio
+import importlib.util
+import os
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+from fecmoq.catalog_fetch import CATALOG_FETCH_GROUPS, catalog_fetch
+
+N = CATALOG_FETCH_GROUPS
+
+
+def at(group, obj):
+    return (group, obj)
+
+
+def answer(a):
+    """The answer as (items, end): a group's object as its number, End of Unknown Range as "?g"."""
+    if "invalid" in a:
+        return "INVALID_RANGE"
+    return ([f"?{g}" if unknown else g for g, unknown in a["items"]], list(a["end"]))
+
+
+def rng(lo, hi):
+    return list(range(lo, hi + 1))
+
+
+def cf(start, end, largest, descending=False):
+    return answer(catalog_fetch(start, end, largest, N, descending))
+
+
+def test_nothing_published_or_start_after_largest_is_invalid_range():
+    # mirrors "catalogFetch: nothing published, or Start after the Largest Object, is INVALID_RANGE"
+    assert cf(at(0, 0), at(0, 1), None) == "INVALID_RANGE"
+    assert cf(at(5, 0), at(5, 1), 5) == ([5], [5, 1])
+    assert cf(at(5, 1), at(5, 2), 5) == "INVALID_RANGE"
+    assert cf(at(6, 0), at(6, 1), 5) == "INVALID_RANGE"
+
+
+def test_end_before_start_is_invalid_range_end_object_0_is_whole_group():
+    # mirrors "catalogFetch: End before Start is INVALID_RANGE; End object 0 is the whole group"
+    assert cf(at(3, 0), at(2, 1), 5) == "INVALID_RANGE"
+    assert cf(at(3, 2), at(3, 1), 5) == "INVALID_RANGE"
+    assert cf(at(3, 2), at(3, 0), 5) == ([], [3, 0])
+    assert cf(at(3, 2), at(3, 2), 5) == ([], [3, 2])
+    assert cf(at(3, 0), at(3, 0), 5) == ([3], [3, 0])
+    assert cf(at(3, 0), at(3, 1), 5) == ([3], [3, 1])
+
+
+def test_start_inside_a_group_skips_its_object_0():
+    # mirrors "catalogFetch: a Start inside a group skips that group's object 0"
+    assert cf(at(3, 1), at(4, 1), 5) == ([4], [4, 1])
+    assert cf(at(3, 1), at(3, 5), 5) == ([], [3, 5])
+
+
+def test_end_at_or_past_largest_group_ends_at_largest_1():
+    # mirrors "catalogFetch: an End at or past the Largest group ends at {Largest, 1}; before it, as requested"
+    assert cf(at(3, 0), at(4, 0), 5) == ([3, 4], [4, 0])
+    assert cf(at(3, 0), at(4, 7), 5) == ([3, 4], [4, 7])
+    assert cf(at(3, 0), at(5, 0), 5) == ([3, 4, 5], [5, 1])
+    assert cf(at(3, 0), at(5, 1), 5) == ([3, 4, 5], [5, 1])
+    assert cf(at(3, 0), at(5, 9), 5) == ([3, 4, 5], [5, 1])
+    assert cf(at(3, 0), at(6, 0), 5) == ([3, 4, 5], [5, 1])
+
+
+def test_window_of_held_groups_older_ones_one_end_of_unknown_range():
+    # mirrors "catalogFetch: ${N} groups held, the older ones one End of Unknown Range, at each edge of the window"
+    # Largest N-1: every group from 0 is held
+    assert cf(at(0, 0), at(N - 1, 1), N - 1) == (rng(0, N - 1), [N - 1, 1])
+    # Largest N: group 0 has left
+    assert cf(at(0, 0), at(N, 1), N) == (["?0", *rng(1, N)], [N, 1])
+    assert cf(at(1, 0), at(N, 1), N) == (rng(1, N), [N, 1])
+    # Largest 40, oldest held 25: the marker ends at {24, 0}, or at the last group asked for if older
+    assert cf(at(10, 0), at(40, 1), 40) == (["?24", *rng(25, 40)], [40, 1])
+    assert cf(at(10, 0), at(25, 1), 40) == (["?24", 25], [25, 1])
+    assert cf(at(10, 0), at(24, 1), 40) == (["?24"], [24, 1])
+    assert cf(at(10, 0), at(12, 0), 40) == (["?12"], [12, 0])
+    assert cf(at(24, 0), at(40, 1), 40) == (["?24", *rng(25, 40)], [40, 1])
+    assert cf(at(24, 1), at(40, 1), 40) == (rng(25, 40), [40, 1])
+    assert cf(at(25, 0), at(40, 1), 40) == (rng(25, 40), [40, 1])
+
+
+def test_descending_newest_first_marker_last_at_first_group_asked_for():
+    # mirrors "catalogFetch: descending, the groups newest first and the marker last, at the first group asked for"
+    assert cf(at(10, 0), at(40, 1), 40, True) == ([*rng(25, 40)[::-1], "?10"], [40, 1])
+    assert cf(at(10, 1), at(40, 1), 40, True) == ([*rng(25, 40)[::-1], "?11"], [40, 1])
+    assert cf(at(10, 0), at(24, 1), 40, True) == (["?10"], [24, 1])
+    assert cf(at(25, 0), at(27, 0), 40, True) == ([27, 26, 25], [27, 0])
+    assert cf(at(0, 0), at(N - 1, 1), N - 1, True) == (rng(0, N - 1)[::-1], [N - 1, 1])
+
+
+# --- through aiomoqt's FETCH code: relay_fec.py's CatalogHistory and CatalogFetchServer ---------
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BLOB = b"\xca\xfe"
+
+
+@pytest.fixture(scope="module")
+def rf():
+    sys.path[:0] = [os.path.join(ROOT, "src"), os.path.join(ROOT, "vendor", "aiomoqt")]
+    spec = importlib.util.spec_from_file_location("relay_fec", os.path.join(ROOT, "scripts", "relay_fec.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class Session:
+    """What PublishedTrack._on_fetch uses of a session: records REQUEST_ERROR, FETCH_OK and the
+    objects the response stream would carry."""
+
+    def __init__(self):
+        self._profile = SimpleNamespace(fetch_location_filter=False, fetch_timed_out_range=False, vi64=False)
+        self._request_cancel_handlers = {}
+        self._requests = {}
+        self.error = self.ok = self.objects = None
+
+    def fetch_error(self, request_id, error_code, reason):
+        self.error = int(error_code)
+
+    def fetch_ok(self, request_id, end_of_track, largest_group_id, largest_object_id, group_order, **_):
+        self.ok = ([largest_group_id, largest_object_id], end_of_track, group_order)
+
+    def register_request_cancel_handler(self, rid, handler):
+        pass
+
+    def _bind_fetch(self, rid, track):
+        pass
+
+    def _unbind_request(self, rid):
+        pass
+
+    async def serve_fetch(self, rid, objects, **_):
+        self.objects = objects
+
+
+def server(rf, groups):
+    """A CatalogFetchServer once CatalogPublished has sent groups 0..groups-1."""
+    hist = rf.CatalogHistory(BLOB)
+    if groups:
+        hist.group = groups - 1
+    fs = rf.CatalogFetchServer(None, "catalog", hist)
+    fs._stream_band = lambda *a, **k: 0
+    fs._track_properties = lambda *a, **k: None
+    return fs
+
+
+def run(fs, msg, anchor=None):
+    """FETCH msg as relay_fec's on_fetch serves it: (error code) or (End Location, items, EOT)."""
+    from aiomoqt.types import FetchType
+    s = Session()
+    if msg.fetch_type in (FetchType.RELATIVE_JOINING, FetchType.ABSOLUTE_JOINING):
+        fs._sub_for(s).joining[msg.joining_request_id] = anchor
+    asyncio.run(fs._on_fetch(s, msg))
+    if s.error is not None:
+        return s.error
+    items = [f"?{o.group_id}" if o.end_of_range else o.group_id for o in s.objects]
+    assert all(o.payload == BLOB and o.object_id == 0 for o in s.objects if not o.end_of_range)
+    assert all(o.object_id == 0 for o in s.objects if o.end_of_range)
+    return {"end": s.ok[0], "eot": s.ok[1], "items": items}
+
+
+def standalone(start, end, order=None):
+    from aiomoqt.types import FetchType
+    return SimpleNamespace(request_id=7, fetch_type=FetchType.STANDALONE, track_name=b"catalog",
+                           start_group=start[0], start_object=start[1], end_group=end[0],
+                           end_object=end[1], group_order=order, parameters={})
+
+
+def joining(sub, joining_start, absolute=False, order=None):
+    from aiomoqt.types import FetchType
+    return SimpleNamespace(request_id=9, fetch_type=FetchType.ABSOLUTE_JOINING if absolute else FetchType.RELATIVE_JOINING,
+                           joining_request_id=sub, joining_start=joining_start, group_order=order,
+                           parameters={})
+
+
+def invalid_range():
+    from aiomoqt.types import RequestErrorCode
+    return int(RequestErrorCode.INVALID_RANGE)
+
+
+def test_server_standalone_whole_group_past_largest_after_it_end_before_start(rf):
+    # mirrors publisher.test.ts "catalog FETCH: standalone, the whole group, past the Largest
+    # Object, after it, and End before Start" (4 groups, Largest 3)
+    fs, L = server(rf, 4), 3
+    assert run(fs, standalone([L, 0], [L, 0])) == {"end": [L, 1], "eot": 0, "items": [L]}
+    assert run(fs, standalone([L - 1, 0], [L + 5, 0])) == {"end": [L, 1], "eot": 0, "items": [L - 1, L]}
+    assert run(fs, standalone([0, 0], [L - 1, 0])) == {"end": [L - 1, 0], "eot": 0, "items": [0, 1, 2]}
+    assert run(fs, standalone([L, 1], [L, 2])) == invalid_range()
+    assert run(fs, standalone([L + 1, 0], [L + 1, 1])) == invalid_range()
+    assert run(fs, standalone([2, 0], [1, 1])) == invalid_range()
+    # nothing in the range: the header, then FIN
+    assert run(fs, standalone([1, 1], [1, 3])) == {"end": [1, 3], "eot": 0, "items": []}
+    # fetch.test.ts: End == Start inside a group is an empty range, not a refusal
+    assert run(fs, standalone([2, 2], [2, 2])) == {"end": [2, 2], "eot": 0, "items": []}
+
+
+def test_server_before_any_catalog_group_is_invalid_range(rf):
+    # mirrors publisher.test.ts "catalog FETCH: a Joining FETCH before any catalog group is
+    # INVALID_RANGE" (the subscription came before group 0: no Joining Location), and fetch.test.ts's
+    # standalone case
+    fs = server(rf, 0)
+    assert run(fs, joining(1, 0), anchor=None) == invalid_range()
+    assert run(fs, standalone([0, 0], [0, 1])) == invalid_range()
+
+
+def test_server_joining_from_the_joining_location(rf):
+    # mirrors publisher.test.ts "catalog FETCH: a Joining FETCH is answered from the Joining
+    # Location": Largest is group 3, the subscription joined at {2, 0}
+    fs = server(rf, 4)
+    assert run(fs, joining(1, 0), anchor=(2, 0)) == {"end": [2, 1], "eot": 0, "items": [2]}
+
+
+def test_server_past_the_held_groups_one_end_of_unknown_range(rf):
+    # mirrors publisher.test.ts "catalog FETCH: past the last ${CATALOG_FETCH_GROUPS} groups, one
+    # End of Unknown Range; ascending first, descending last"
+    from aiomoqt.types import GroupOrder
+    n = N + 2
+    fs = server(rf, n)
+    anchor = (n - 2, 0)                    # the last subscription joined at {n-2, 0}; Largest n-1
+    oldest = n - N
+    held = rng(oldest, n - 2)
+    end = [n - 2, 1]
+    assert run(fs, joining(1, 0, absolute=True), anchor) == {"end": end, "eot": 0, "items": [f"?{oldest - 1}", *held]}
+    assert run(fs, joining(1, 100), anchor) == {"end": end, "eot": 0, "items": [f"?{oldest - 1}", *held]}
+    assert run(fs, joining(1, 0, absolute=True, order=GroupOrder.DESCENDING), anchor) == {
+        "end": end, "eot": 0, "items": [*held[::-1], "?0"]}
+    # GROUP_ORDER 1 is Ascending, as no parameter is
+    assert run(fs, joining(1, 0, absolute=True, order=GroupOrder.ASCENDING), anchor)["items"] == [f"?{oldest - 1}", *held]
+    assert run(fs, joining(1, N - 2), anchor)["items"] == held
+    assert run(fs, joining(1, N - 1), anchor)["items"] == [f"?{oldest - 1}", *held]
+
+
+def test_server_absolute_joining_after_the_joining_location_is_invalid_range(rf):
+    # mirrors publisher.test.ts "catalog FETCH: an Absolute Joining FETCH starting after the
+    # Joining Location is INVALID_RANGE" (4 groups, joined at {2, 0})
+    fs = server(rf, 4)
+    assert run(fs, joining(1, 2, absolute=True), anchor=(2, 0)) == {"end": [2, 1], "eot": 0, "items": [2]}
+    assert run(fs, joining(1, 3, absolute=True), anchor=(2, 0)) == invalid_range()
