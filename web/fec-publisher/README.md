@@ -179,6 +179,7 @@ How it sends:
 
 ```sh
 npm install        # Playa 0.7.0, FAILS WebTransport (prebuilt addon), fec-decoder as file:../fec-decoder
+                   # allowScripts in package.json lets npm run FAILS' install script, which fetches the addon
 npm run typecheck
 npm test           # node --test; the mp4 test needs ffmpeg with libsvtav1, else it is skipped
 ```
