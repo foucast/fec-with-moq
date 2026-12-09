@@ -1,0 +1,39 @@
+name: End to end
+
+# Slower than ci.yml and needs a relay, so on demand and nightly rather than on every PR.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 4 * * *"
+
+jobs:
+  catalog-fetch:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - run: sudo apt-get update && sudo apt-get install -y libisal-dev
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            pyproject.toml
+            vendor/aiomoqt/pyproject.toml
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/fec-publisher/package-lock.json
+      - run: scripts/setup.sh
+      - working-directory: web/fec-publisher
+        run: npm ci
+      - run: tests/e2e/catalog-fetch.sh "$RUNNER_TEMP/e2e"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-logs
+          path: |
+            ${{ runner.temp }}/e2e/*.log
+            ${{ runner.temp }}/e2e/*.json
