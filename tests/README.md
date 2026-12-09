@@ -15,3 +15,5 @@ Run with `python -m pytest tests/ -q` from the repository root. Tests that need 
 | `test_three_track_catalog.py` | The three-track catalog: plain track, FEC source and repair tracks, packagingMetadata |
 | `test_ts.py` | MPEG-TS: objects and groups, PAT/PMT copies, reassembly with loss, FEC and FETCH, the publisher's session watchdog |
 | `test_arrivals.py` | The subscriber's arrival records read back as they were written |
+
+`e2e/catalog-fetch.sh` is the end-to-end check of the catalog FETCH against both publishers, through moqx in Docker; see "Tests and CI" in the top-level README.
