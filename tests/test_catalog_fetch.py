@@ -314,3 +314,120 @@ def test_serve_fetch_joining_before_catalog_group_0_is_invalid_range(rf):
     # a SUBSCRIBE after group 0 joins at it as before
     assert served(rf, {"catalog": fs}, joining(2, 0), joins={2: ("catalog", (0, 0))}) == {
         "end": [0, 1], "eot": 0, "items": [(0, 0)]}
+
+
+# --- the catalog subscription's lifecycle (issue #17) ------------------------------------------
+
+class Out:
+    """The shared production's output, standing in for aiomoqt's FanoutDelivery: records the
+    group of every object written, and the sessions dropped from it."""
+
+    def __init__(self):
+        self.groups, self.dropped = [], []
+
+    async def write(self, group, obj, payload, **_):
+        self.groups.append(group)
+
+    def drop_session(self, session):
+        self.dropped.append(session)
+
+
+def catalog_track(rf, history, interval=0.001):
+    """A CatalogPublished as run_pub's on_subscribe makes it, its production writing to an Out.
+    Only aiomoqt's _add_delivery (the per-peer stream delivery) is replaced; generate(), the
+    shared production (_ensure_production / _run_production) and _sub_at are aiomoqt's."""
+    track = rf.CatalogPublished(None, BLOB, interval, history)
+    starts = []
+    produce = track.produce
+
+    async def counted(out):
+        starts.append(len(track._out.groups))
+        await produce(out)
+    track.produce = counted
+
+    def add_delivery(sub):
+        if track._out is None:
+            track._out = Out()
+    track._add_delivery = add_delivery
+    return track, starts
+
+
+async def wait_groups(out, n):
+    while len(out.groups) < n:
+        await asyncio.sleep(0.001)
+
+
+def test_catalog_production_is_not_restarted_after_its_last_subscription_ends(rf):
+    # Issue #17, point 1. run_pub keeps one CatalogPublished per track name (served) and serves
+    # every relay SUBSCRIBE with track.generate(); end_subscription stops delivering to an ended
+    # one. aiomoqt (0.15.0rc3) starts the shared production once per track and never restarts it:
+    # a SUBSCRIBE after the last one ended joins the same produce(), whose group ids go on.
+    async def go():
+        history = rf.CatalogHistory(BLOB)
+        track, starts = catalog_track(rf, history)
+        s = Session()
+        current, ending, joins = {}, [], {}
+        gen1 = asyncio.ensure_future(track.generate(s, 1))
+        current["catalog"] = 1
+        while track._out is None:
+            await asyncio.sleep(0.001)
+        await wait_groups(track._out, 3)
+        rf.end_subscription(s, track, "catalog", 1, 0.0, current, ending, joins)
+        assert track._out.dropped == [s] and not track._sub_for(s).generating
+        seen = len(track._out.groups)
+        gen2 = asyncio.ensure_future(track.generate(s, 2))     # the relay subscribes again
+        current["catalog"] = 2
+        await wait_groups(track._out, seen + 3)
+        track.end()
+        await asyncio.wait([gen1, gen2], timeout=1)
+        return track._out.groups, starts, history.group
+    groups, starts, last = asyncio.run(go())
+    assert starts == [0], "produce() started more than once"
+    assert groups == list(range(len(groups))) and last == groups[-1]
+
+
+def test_restarted_catalog_production_continues_after_the_last_group_sent(rf):
+    # Issue #17, point 1, if production ever starts again (a new CatalogPublished for the run's
+    # CatalogHistory): its group ids continue after the last group sent, never back to 0, so the
+    # subscription and the catalog FETCH (whose window counts from the latest group) stay valid.
+    async def go():
+        history = rf.CatalogHistory(BLOB)
+        written = []
+        for _ in range(2):
+            out = Out()
+            task = asyncio.ensure_future(rf.CatalogPublished(None, BLOB, 0.001, history).produce(out))
+            await wait_groups(out, 3)
+            task.cancel()
+            await asyncio.wait([task])
+            written.append(out.groups)
+        return written, history.group
+    (first, second), last = asyncio.run(go())
+    assert first[0] == 0 and second[0] == first[-1] + 1
+    assert first + second == list(range(len(first) + len(second))) and last == second[-1]
+
+
+def test_serve_fetch_joining_an_ended_subscription_is_invalid_joining_request_id(rf, monkeypatch):
+    # Issue #17, point 2. Mirrors publisher.test.ts "catalog FETCH: another track is NOT_SUPPORTED,
+    # an unknown one DOES_NOT_EXIST, a closed join INVALID_JOINING_REQUEST_ID": once the relay has
+    # ended a catalog subscription (end_subscription, run_pub's request-cancel handler), a Joining
+    # FETCH naming it is refused INVALID_JOINING_REQUEST_ID, as one naming no subscription is.
+    from aiomoqt.protocol import _MOQTSessionMixin
+    from aiomoqt.types import RequestErrorCode
+    monkeypatch.setattr(Session, "_handle_fetch", _MOQTSessionMixin._handle_fetch, raising=False)
+    monkeypatch.setattr(Session, "_msgstr", lambda self, msg: str(msg), raising=False)
+    invalid_join = int(RequestErrorCode.INVALID_JOINING_REQUEST_ID)
+    fs = server(rf, 4)
+    track = SimpleNamespace(_out=Out(), _sub_for=lambda s: SimpleNamespace(generating=True))
+    current, ending = {"catalog": 2}, [(track, None, 1), (track, None, 2)]
+    joins = {1: ("catalog", (1, 0)), 2: ("catalog", (2, 0))}
+    assert served(rf, {"catalog": fs}, joining(99, 0), joins=joins) == invalid_join
+    # subscription 1, already replaced by 2, ends: only its own entry goes
+    rf.end_subscription(None, track, "catalog", 1, 0.0, current, ending, joins)
+    assert served(rf, {"catalog": fs}, joining(1, 0), joins=joins) == invalid_join
+    assert served(rf, {"catalog": fs}, joining(1, 0, absolute=True), joins=joins) == invalid_join
+    assert served(rf, {"catalog": fs}, joining(2, 0), joins=joins) == {
+        "end": [2, 1], "eot": 0, "items": [(2, 0)]}
+    # subscription 2, the live one, ends
+    rf.end_subscription(None, track, "catalog", 2, 0.0, current, ending, joins)
+    assert served(rf, {"catalog": fs}, joining(2, 0), joins=joins) == invalid_join
+    assert joins == {} and current == {} and ending == []

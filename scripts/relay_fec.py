@@ -300,7 +300,9 @@ class CatalogPublished(fmoq.PublishedTrack):
         self.history = history
 
     async def produce(self, out):
-        group = 0
+        # group ids only go up for the whole run: if production ever starts again (a new
+        # CatalogPublished for the same history), it continues after the last group sent
+        group = 0 if self.history.group is None else self.history.group + 1
         while True:
             await out.write(group, 0, self.blob, group_start=True)
             self.history.group = group
@@ -467,6 +469,34 @@ async def serve_fetch(session, msg, fetcher, joins, schedule, fetch_stats):
     say(f"FETCH-SERVED wall={time.time():.3f} {name} type={ftype} "
         f"{start[0]}.{start[1]}-{end[0]}.{min(end[1], 99999)} objects={n}"
         f"{' +end-of-unknown-range' if beyond else ''} in {1e3 * (time.monotonic() - t):.1f} ms")
+
+
+def end_subscription(session, track, name, rid, t_sub, current, ending, joins):
+    """The relay ended subscription `rid` to track `name`. Stop delivering it at once: no
+    more objects, and the group still open for it is reset now (drop_session), while
+    nothing else is subscribed. Left alone, aiomoqt's shared production kept sending
+    groups under the ended alias (the relay logs "Timed out waiting for subscription
+    state" for each), and reset that open group only when the relay's next SUBSCRIBE
+    replaced the delivery; moqx took that reset, arriving after its new SUBSCRIBE, as
+    the publisher ending the new subscription ("Subscription replaced by reconnecting
+    publisher", then "Publish after publishDone"), and the player that had just
+    subscribed got nothing. A SUBSCRIBE that already replaced `rid` is left alone.
+    run_pub's request-cancel handler: current maps a track name to the relay's SUBSCRIBE request
+    id it delivers to, ending holds the (track, session, request id) to end at exit, and joins
+    (as serve_fetch's) loses `rid`, so a Joining FETCH naming the ended subscription is refused
+    INVALID_JOINING_REQUEST_ID, as the TypeScript publisher answers."""
+    live = current.get(name) == rid
+    say(f"UPSTREAM-UNSUBSCRIBE wall={time.time():.3f} {name} request_id={rid} "
+        f"{time.monotonic() - t_sub:.1f}s after its SUBSCRIBE"
+        f"{'' if live else ' (already replaced: nothing to stop)'}")
+    ending[:] = [e for e in ending if not (e[0] is track and e[2] == rid)]
+    joins.pop(rid, None)
+    if not live:
+        return
+    del current[name]
+    track._sub_for(session).generating = False
+    if track._out is not None:
+        track._out.drop_session(session)
 
 
 async def run_pub(a):
@@ -700,35 +730,14 @@ async def run_pub(a):
         fs = fetcher(session, name)
         joins[msg.request_id] = (name, fs._largest if fs else None)
         # When the relay ends this upstream subscription (d16 UNSUBSCRIBE, or a terminated
-        # request stream at d18): log it and stop delivering to it (unsubscribed()).
+        # request stream at d18): log it and stop delivering to it (end_subscription()).
         t_sub = time.monotonic()
         current[name] = msg.request_id
         session.register_request_cancel_handler(
             msg.request_id,
-            lambda rid, name=name, t_sub=t_sub, track=track: unsubscribed(session, track, name, rid, t_sub))
+            lambda rid, name=name, t_sub=t_sub, track=track: end_subscription(
+                session, track, name, rid, t_sub, current, ending, joins))
         await track.generate(session, ok.track_alias)
-
-    def unsubscribed(session, track, name, rid, t_sub):
-        """The relay ended subscription `rid` to track `name`. Stop delivering it at once: no
-        more objects, and the group still open for it is reset now (drop_session), while
-        nothing else is subscribed. Left alone, aiomoqt's shared production kept sending
-        groups under the ended alias (the relay logs "Timed out waiting for subscription
-        state" for each), and reset that open group only when the relay's next SUBSCRIBE
-        replaced the delivery; moqx took that reset, arriving after its new SUBSCRIBE, as
-        the publisher ending the new subscription ("Subscription replaced by reconnecting
-        publisher", then "Publish after publishDone"), and the player that had just
-        subscribed got nothing. A SUBSCRIBE that already replaced `rid` is left alone."""
-        live = current.get(name) == rid
-        say(f"UPSTREAM-UNSUBSCRIBE wall={time.time():.3f} {name} request_id={rid} "
-            f"{time.monotonic() - t_sub:.1f}s after its SUBSCRIBE"
-            f"{'' if live else ' (already replaced: nothing to stop)'}")
-        ending[:] = [e for e in ending if not (e[0] is track and e[2] == rid)]
-        if not live:
-            return
-        del current[name]
-        track._sub_for(session).generating = False
-        if track._out is not None:
-            track._out.drop_session(session)
 
     fetch_stats = defaultdict(int)
     # FETCH (on by default; --no-serve-fetch for the behaviour before 2026-10-24, aiomoqt's refusal):
