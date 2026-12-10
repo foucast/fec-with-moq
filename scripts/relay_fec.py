@@ -499,6 +499,20 @@ def end_subscription(session, track, name, rid, t_sub, current, ending, joins):
         track._out.drop_session(session)
 
 
+def subscribe_handler(serve):
+    """run_pub's SUBSCRIBE handler for serve(session, msg, ended), which tells it whether the relay
+    has already ended the request. aiomoqt calls the handler as it parses the SUBSCRIBE but runs
+    the coroutine it returns as a task, later; a draft 18 STOP_SENDING that comes in the same read
+    cancels the request in between, and aiomoqt then calls the cancel handler registered by that
+    point or none. So register one here, before the task exists: `ended` gets the request id if the
+    relay ends it before serve() starts. serve() replaces it with its own."""
+    def on_subscribe(session, msg):
+        ended = []
+        session.register_request_cancel_handler(msg.request_id, ended.append)
+        return serve(session, msg, ended)
+    return on_subscribe
+
+
 async def run_pub(a):
     """Announce the namespace, then serve each upstream SUBSCRIBE from the relay
     with ONE session-level handler that dispatches on track name -- the same shape
@@ -634,8 +648,13 @@ async def run_pub(a):
     if sends is not None:
         stamp_deliveries(alias_name, sends)
 
-    async def on_subscribe(session, msg):
+    async def on_subscribe(session, msg, ended):
         name = (msg.track_name or b"").decode()
+        if ended:
+            # nothing to serve, and no cancel will come for it again: leave no entry behind
+            say(f"UPSTREAM-SUBSCRIBE {name!r} request_id={msg.request_id}: ended by the relay "
+                f"before it was served, ignored")
+            return
         if name == "catalog" and catalog is not None:
             # served at once, not gated: a player configures itself from it before the media starts
             def make():
@@ -780,7 +799,7 @@ async def run_pub(a):
     async with client_for(a).connect() as session:
         set_congestion_control(session, a)
         await session.client_session_init()
-        session.register_handler(MOQTMessageType.SUBSCRIBE, on_subscribe)
+        session.register_handler(MOQTMessageType.SUBSCRIBE, subscribe_handler(on_subscribe))
         if a.serve_fetch:
             session.register_handler(MOQTMessageType.FETCH, on_fetch)
             sizes = [len(o) for o in schedule.block(0)] if not ts_src or schedule.tb.blocks else [0]
