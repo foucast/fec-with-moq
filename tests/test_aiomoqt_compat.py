@@ -59,7 +59,7 @@ def test_delivery_overrides_take_every_keyword():
 
 
 def test_unsubscribe_reaches_what_it_stops():
-    """relay_fec.py pub's unsubscribed() turns a peer's delivery off with the subscription's
+    """relay_fec.py's end_subscription() turns a peer's delivery off with the subscription's
     generating flag (a setter that gates its send lane) and detaches it with
     FanoutDelivery.drop_session, which resets the group open for it (0.15: through _detach)."""
     from aiomoqt.track import PublishedTrack, _Subscription
