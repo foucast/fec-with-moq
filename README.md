@@ -37,7 +37,7 @@ Not yet shown: congestion with real cross traffic, bitrate and protection chosen
 | `scripts/fec_vectors.py`, `scripts/fec_media_vectors.py`, `scripts/fec_encoder_vectors.py`, `scripts/fec_schedule_vectors.py`, `scripts/fec_catalog_vectors.py`, `scripts/fec_plain_vectors.py` | Generate the TypeScript decoder's, encoder's, block schedule's, catalog's and publisher's test vectors |
 | `web/fec-decoder/` | The browser decoder and its encoder (TypeScript, no runtime dependencies); see its README |
 | `web/fec-publisher/` | The `catalog`, `src` and repair tracks published from Node in TypeScript, over Playa's MoQT (draft 18, WebTransport); see its README |
-| `tests/` | Unit tests |
+| `tests/` | Unit tests; `tests/e2e/`, the catalog FETCH end to end through moqx |
 | `vendor/aiomoqt` | [aiomoqt](https://github.com/gmarzot/aiomoqt) as a git submodule, unmodified |
 
 Each directory has a short README listing what's in it.
@@ -62,6 +62,22 @@ Through a relay, the tools default to OpenMoQ's public relays, `moqt://lb.moqx.a
 Tested on Ubuntu 24.04. If it doesn't work on your system, please open an issue, and if you can fix it, send a pull request from your fork.
 
 The coder is ISA-L (Cauchy Reed–Solomon). An older zfec backend is kept as an optional comparison; it isn't installed by default because zfec is GPL-2+.
+
+## Tests and CI
+
+`.github/workflows/ci.yml` runs on every pull request and push to `master`: the Python tests, and `npm ci`, `npm run typecheck` and `npm test` in `web/fec-decoder` and `web/fec-publisher` (Node 24). The same, locally:
+
+```bash
+python -m pytest tests/ -q                       # after scripts/setup.sh, venv active
+(cd web/fec-decoder && npm ci && npm run typecheck && npm test)
+(cd web/fec-publisher && npm ci && npm run typecheck && npm test)
+```
+
+`.github/workflows/e2e.yml` runs on demand and nightly. `tests/e2e/catalog-fetch.sh` starts moqx in Docker (pinned by digest, cache off) and, against each publisher in turn, runs `subscribe-check --catalog-fetch` as a late joiner on the committed clip `tests/e2e/clip.mp4`: it passes only if the publisher's answer to the catalog FETCH brings the catalog. Locally, with Docker, after the above:
+
+```bash
+tests/e2e/catalog-fetch.sh OUT_DIR               # relay on 127.0.0.1:4433 (PORT=... to change); logs and JSON in OUT_DIR
+```
 
 ## MPEG-TS in and out
 

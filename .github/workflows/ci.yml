@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+
+jobs:
+  python:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - run: sudo apt-get update && sudo apt-get install -y libisal-dev
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            pyproject.toml
+            vendor/aiomoqt/pyproject.toml
+      - run: scripts/setup.sh
+      - run: .venv/bin/python -m pytest tests -q
+
+  typescript:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/*/package-lock.json
+      - name: fec-decoder
+        working-directory: web/fec-decoder
+        run: npm ci && npm run typecheck && npm test
+      - name: fec-publisher
+        working-directory: web/fec-publisher
+        run: npm ci && npm run typecheck && npm test
