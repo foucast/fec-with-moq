@@ -20,6 +20,11 @@ export type CatalogFetch = RangeFetch;
 const before = (a: Location, b: Location) => a.group < b.group || (a.group === b.group && a.object < b.object);
 const min = (a: Location, b: Location) => (before(b, a) ? b : a);
 
+/** Whether a Location is in [start, end) in the FETCH encoding (End object 0: the whole group). */
+export function inRange(start: Location, end: Location): (l: Location) => boolean {
+  return (l) => !before(l, start) && (end.object === 0n ? l.group <= end.group : before(l, end));
+}
+
 /**
  * The answer to a FETCH for [start, end) in the FETCH encoding (end: the last Location plus 1,
  * object 0 for the whole group, §10.12.1) over one track's `held` objects, ascending. The track's
@@ -40,8 +45,7 @@ export function rangeFetch<T extends Location>(held: readonly T[], evictedThroug
   }
   const afterLargest = { group: largest.group, object: largest.object + 1n };
   const pastLargest = wholeGroup ? end.group >= largest.group : !before(end, afterLargest);
-  const asked = (l: Location) => !before(l, start) && (wholeGroup ? l.group <= end.group : before(l, end));
-  const items: FetchItem<T>[] = held.filter(asked);
+  const items: FetchItem<T>[] = held.filter(inRange(start, end));
   if (descending) items.sort((a, b) => (a.group === b.group ? Number(a.object - b.object) : a.group > b.group ? -1 : 1));
   // The first and the last Location asked for that the track can have.
   const first = start.object > groupLast(start.group) ? { group: start.group + 1n, object: 0n } : start;
