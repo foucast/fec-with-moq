@@ -292,7 +292,7 @@ export class FecPublisher {
       await this.conn.acceptFetch(id, { endOfTrack: 0, endLocation: a.endLocation });
       const stream = await this.conn.openFetchStream(id);
       for (const it of a.items) {
-        if (it.unknown) await this.conn.sendFetchEndOfRange(stream, false, it.group, 0n);
+        if (it.unknown) await this.conn.sendFetchEndOfRange(stream, false, it.group, it.object);
         else await this.conn.sendFetchObject(stream, { groupId: it.group, subgroupId: 0n, objectId: 0n,
           publisherPriority: CATALOG_PRIORITY, payload: this.o.catalog });
       }
