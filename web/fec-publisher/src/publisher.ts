@@ -57,8 +57,8 @@ export const FETCH_STALL_S = 10;
 /** The media FETCH window, in seconds of blocks (default). */
 export const FETCH_WINDOW_S = 30;
 
-/** Every media FETCH answer together is paced to this many kbit/s (default; provisional until the load check). */
-export const FETCH_KBPS = 2000;
+/** Every media FETCH answer together is paced to this many kbit/s (default: the highest rate that passed the load check). */
+export const FETCH_KBPS = 197;
 
 /** Rejects if `p` hasn't settled within FETCH_STALL_S. */
 function unstalled<T>(p: Promise<T>): Promise<T> {

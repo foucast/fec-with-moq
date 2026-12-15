@@ -159,8 +159,8 @@ How it sends:
     sends with Retry Interval 0, "should not be retried" (§10.6.2): a last resort. Memory: the window
     is up to 295 kB of payload per block (256 datagrams of 1152 B), 44 MB at 30 s and a 0.2 s gap, and
     the answers in flight at most as much again; the startup log states the estimate at block 0's size.
-  - **Pacing and stalls.** All the answers together are paced to `--fetch-kbps` (2000 kbit/s,
-    provisional until the load check against moqx sets it), next to the live datagrams. An answer
+  - **Pacing and stalls.** All the answers together are paced to `--fetch-kbps` (197 kbit/s, set by
+    the load check against moqx below), next to the live datagrams. An answer
     whose FETCH_OK, stream opening, write or FIN makes no progress for 10 s is reset; waiting for the
     pacer or in the queue doesn't count, and there is no overall deadline.
   - **The counters.** `media fetch served N refused N failed N cancelled N queued N objects N
@@ -215,7 +215,7 @@ How it sends:
 | `--plain-track` | video | the plain track's name in the catalog; `''` for no plain track |
 | `--serve-fetch` / `--no-serve-fetch` | off | answer FETCH for `src` and the rungs (the catalog's is always answered) |
 | `--fetch-window` | 30 | seconds of blocks a FETCH for `src` and the rungs is answered from, rounded half to even to whole blocks, at least one |
-| `--fetch-kbps` | 2000 | the pace of all FETCH answers for `src` and the rungs together, in kbit/s (provisional) |
+| `--fetch-kbps` | 197 | the pace of all FETCH answers for `src` and the rungs together, in kbit/s (set by the load check) |
 | `--secs` | | stop after this many seconds (default: run until Ctrl-C) |
 
 ## Files
@@ -323,7 +323,9 @@ node scripts/subscribe-check.ts --url https://127.0.0.1:4473/moq-relay --hash $H
   --take 3 --secs 10 [--expect-all | --expect-recovered 1] [--catalog-fetch] [--fetch src:G0-G1 ...]
 ```
 
-**Check FETCH for `src` and the rungs through moqx.** Not run yet. Start the publisher with
+**Check FETCH for `src` and the rungs through moqx.** Checks 1 to 4 below passed against moqx `68fb30e`
+on 2026-12-15, and so did checks 2 and 4 with two blocks per group (`reviews/fec-publisher/issue-22-e2e/RESULTS.md`
+in the team workspace). Start the publisher with
 `--serve-fetch` and follow moqx's log next to it: `docker logs -f $MOQX 2>&1 | grep -i 'upstream fetch'`
 beside the publisher's `FETCH N <track> ... served` lines shows which FETCHes moqx sent on. The groups
 in `--fetch` are absolute: block b is group b / blocks per group from the start of the run, and the
@@ -372,7 +374,13 @@ Per run, the same seed and clip, all three over the interval: LATE blocks, the d
 (`interval.datagrams.lossPct`) and `interval.blockDelayMs`. A rate passes when, in every run, LATE
 blocks are at most the baseline's maximum, datagram loss at most the baseline's maximum + 1
 percentage point, and the p95 delay at most the baseline's maximum + 10 %; the default is the highest
-rate that passes. One more run, of checks 2 and 4 and one load arm, with `--gop-frames 24 --objects
+rate that passes. Run on 2026-12-15 against moqx `68fb30e` with the 360p clip (live rate 1313 kbit/s, netem
+`rate 1970000bit limit 21`, 3 runs per arm): 197 kbit/s passed (p95 114 ms against the baseline's 112 ms
+maximum, no loss, no LATE block); 394 kbit/s missed the delay limit in one run (p95 124 ms, limit
+123.2 ms); 591 kbit/s missed it in every run (p95 175 to 176 ms; its 0.7 % loss was within the limit). So
+the default is 197 kbit/s, 0.15 × this clip's live rate; it was not measured on a stream with a higher live
+rate (same RESULTS.md).
+One more run, of checks 2 and 4 and one load arm, with `--gop-frames 24 --objects
 12` (two blocks per group, and one FETCH with `:desc`), takes the object stride and the descending
 marker across a relay.
 
