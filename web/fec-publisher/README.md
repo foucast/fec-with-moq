@@ -121,6 +121,14 @@ How it sends:
     without the flag sees two Forwarding Preferences for one object, a Malformed Track (§9.1), and
     must end its downstream subscriptions. Turn it on only where that cannot happen (a relay without a
     cache, `MOQX_CACHE=false`, or a direct test), until the flag can be set.
+  - **Known issue: the End of Unknown Range through moqx.** @openmoq/transport 0.7.0 writes draft 18's
+    End of Range marker with an extra Object Payload Length byte (0), which moqx does not expect, so
+    moqx closes the publisher's session and every live track with it. A FETCH for `src` or a rung that
+    reaches back past `--fetch-window` carries that marker. A catalog FETCH for groups older than the
+    last 16 writes the same marker, so it likely closes the session too when moqx sends it on
+    (`MOQX_CACHE=false`), even without `--serve-fetch` (not run). Fixed upstream in openmoq/moq-playa
+    [969cdff](https://github.com/openmoq/moq-playa/commit/969cdff851976e8baa0dfff8f47da8c09afb4db5),
+    not yet released; bump @openmoq/transport and @openmoq/webtransport when it is.
   - **What is answered.** Every datagram of `src` and the rungs is kept as sent (one dropped by
     `--drop-src` included), every rung whether or not anyone subscribed to it, for the last
     `--fetch-window` seconds of blocks whose source is out, plus the block being sent: the same blocks
@@ -321,9 +329,10 @@ beside the publisher's `FETCH N <track> ... served` lines shows which FETCHes mo
 in `--fetch` are absolute: block b is group b / blocks per group from the start of the run, and the
 publisher's `SUBSCRIBED src ... from G.O` line gives the group the subscription started at. A FETCH of
 `src:0-1000000` asks for the whole track: the part older than `--fetch-window` comes back as the
-unknown range, the rest is the full window. Since a fetched copy has no Datagram flag, also look for
-MALFORMED_TRACK in moqx's log and for a PUBLISH_DONE that ends the live subscription
-(subscribe-check's `tracks` stop growing, the publisher logs `UNSUBSCRIBED`):
+unknown range, the rest is the full window (through moqx, that unknown range hits the known issue
+above). Since a fetched copy has no Datagram flag, also look for MALFORMED_TRACK in moqx's log and for
+a PUBLISH_DONE that ends the live subscription (subscribe-check's `tracks` stop growing, the publisher
+logs `UNSUBSCRIBED`):
 
 1. cache on, `src` subscribed, a whole-group FETCH of a group the subscription got
    (`--fetch src:G-G`): does moqx ask the publisher for the group's tail?
@@ -342,14 +351,17 @@ the FETCH interval only, since the live seconds before it would dilute them: the
 must let the slowest arm finish: at least 1.2 × the window's bytes (every track, `--fetch-window` s of
 the live rate) ÷ `--fetch-kbps`, that is 1.2 × 30 s ÷ the arm's fraction of the live rate: 240 s at
 0.15 ×, 120 s at 0.3 ×, 80 s at 0.45 ×. A FETCH that runs past it ends the run with "not FIN", and the
-run is void, not a pass.
+run is void, not a pass. Each FETCH starts at the window's floor and not at group 0, so that its answer
+carries no End of Unknown Range (the known issue above) while its load is still nearly the whole
+window.
 
 ```sh
 docker exec $MOQX-tc tc qdisc add dev eth0 root netem rate ${RATE}bit limit $LIMIT
 # with FETCH, N >= 3 runs per --fetch-kbps (0.15, 0.3 and 0.45 x the live rate): the full window of src and
-# every rung; FETCH_SECS 240, 120 and 80
+# every rung; FETCH_SECS 240, 120 and 80. FLOOR: a group just inside the window when the FETCH goes out,
+# (seconds from the publisher's start to the FETCH - --fetch-window + a few seconds) / (--gap x blocks per group)
 node scripts/subscribe-check.ts ... --take 3 --secs 40 --fetch-secs $FETCH_SECS \
-  --fetch src:0-1000000 --fetch rep1:0-1000000 --fetch rep2:0-1000000 --fetch rep3:0-1000000
+  --fetch src:$FLOOR-1000000 --fetch rep1:$FLOOR-1000000 --fetch rep2:$FLOOR-1000000 --fetch rep3:$FLOOR-1000000
 # baseline, N >= 3 runs: the live tracks only, over a stretch as long as the longest interval.secs of the FETCH runs
 node scripts/subscribe-check.ts ... --take 3 --secs 40 --interval-secs $INTERVAL
 # LATE blocks inside the interval, from the publisher's log (FIRST and LAST: interval.blocks)

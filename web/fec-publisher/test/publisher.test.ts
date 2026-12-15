@@ -627,7 +627,7 @@ test("catalog FETCH: the response's bytes, worked out by hand from draft 18 §11
   const { c, pub } = await catalogPub(n);
   // FETCH_HEADER: Type 0x05, Request ID; one-byte vi64s below 128 (§1.4.1)
   // End of Unknown Range: Serialization Flags 0x10C as a two-byte vi64 (0x81 0x0C), Group, Object,
-  // and draft 18's zero Payload Length (§11.4.4.2)
+  // and @openmoq 0.7.0's zero Payload Length, gone on the upgrade to openmoq/moq-playa 969cdff (README, known issue)
   // An object: Flags 0x1F (Subgroup ID present 0x03, Object ID Delta 0x04, Group ID Delta 0x08,
   // Priority 0x10), Group ID Delta, Subgroup ID 0, Object ID 0 (absolute: a Group ID Delta is present),
   // Priority 128, Payload Length 2, the payload (§11.4.4.1)
@@ -788,7 +788,8 @@ test("media FETCH: descending with the window's floor mid-group, the oldest grou
   // vi64 (§1.4.1): one byte below 128, two (10 then 14 bits) below 16384
   const len = [0x80 | (p >> 8), p & 0xff];
   const payload = (g: number, o: number) => [...r.seen.find((d) => d.track === "src" && d.group === g && d.object === o)!.payload];
-  // FETCH_HEADER; End of Unknown Range 0x10C at 1.9; then Flags 0x17 (Subgroup ID explicit, Object ID Delta, Priority; no Group
+  // FETCH_HEADER; End of Unknown Range 0x10C at 1.9 (its trailing 0: @openmoq 0.7.0's Payload Length, gone on the upgrade
+  // to openmoq/moq-playa 969cdff; README, known issue); then Flags 0x17 (Subgroup ID explicit, Object ID Delta, Priority; no Group
   // ID Delta), Subgroup 0, Object ID Delta 256 - 9 = 247 (0x80 0xf7: the prior advanced to the marker),
   // Priority 128, Payload Length (two bytes), the payload
   const bytes = [0x05, Number(f), 0x81, 0x0c, 1, 9, 0, 0x17, 0, 0x80, 0xf7, 0x80, ...len, ...payload(1, 256)];
