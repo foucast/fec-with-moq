@@ -4,7 +4,7 @@
 // the rung fractions it gives every track's Locations in any block, so the newest evicted block's
 // last Location and a group's last object come from the schedule, not from what is still held.
 
-import { address, repairTrackName, rungSlices, type TrackObject } from "fec-decoder/src/schedule.ts";
+import { address, repairTrackName, roundHalfEven, rungSlices, type TrackObject } from "fec-decoder/src/schedule.ts";
 import { inRange } from "./fetch.ts";
 import type { Location } from "./filter.ts";
 import { SOURCE_TRACK } from "./producer.ts";
@@ -14,9 +14,16 @@ export interface HeldObject extends Location { payload: Uint8Array }
 /** What a FETCH is answered from: the objects held in its range, their payload bytes, and the newest evicted Location then. */
 export interface Snapshot { objects: HeldObject[]; bytes: number; evictedThrough: Location | undefined }
 
+/** A window of `seconds` in blocks of `gapS` seconds: at least one, rounded half to even as Python's round(). */
+export function fetchWindowBlocks(seconds: number, gapS: number): number {
+  return Math.max(1, roundHalfEven(seconds / gapS));
+}
+
 export class FetchHistory {
   private readonly ks: number[] = [];
   private readonly blocks = new Map<string, HeldObject[][]>();
+  /** Each block held: its payload bytes on every track. */
+  private readonly blockBytes: number[] = [];
   /** The oldest block held: every block before it has left. */
   private first = 0;
   private readonly windowBlocks: number;
@@ -44,11 +51,21 @@ export class FetchHistory {
   add(track: string, b: number, d: TrackObject): void {
     if (b < this.first) return;
     (this.blocks.get(track)![b - this.first] ??= []).push({ group: BigInt(d.group), object: BigInt(d.object), payload: d.payload });
+    this.blockBytes[b - this.first] = (this.blockBytes[b - this.first] ?? 0) + d.payload.length;
   }
 
   /** Block b's source is out: the blocks up to b - windowBlocks leave. */
   sourceOut(b: number): void {
-    for (; this.first <= b - this.windowBlocks; this.first++) for (const list of this.blocks.values()) list.shift();
+    for (; this.first <= b - this.windowBlocks; this.first++) {
+      for (const list of this.blocks.values()) list.shift();
+      this.blockBytes.shift();
+    }
+  }
+
+  /** The payload bytes held on every track, and those of the largest block held. */
+  heldBytes(): { window: number; largestBlock: number } {
+    const sizes = [...this.blockBytes].map((n) => n ?? 0);
+    return { window: sizes.reduce((n, x) => n + x, 0), largestBlock: Math.max(0, ...sizes) };
   }
 
   /** The track's last Location in the newest block that has left, from the schedule. */
