@@ -223,9 +223,10 @@ How it sends:
 | `src/history.ts` | the window of `src` and rung datagrams a FETCH is answered from, and each block's k for the scheduled Locations |
 | `src/filter.ts` | a SUBSCRIBE's filter, its window from the Largest Object, SUBSCRIBE_OK's LARGEST_OBJECT |
 | `src/collector.ts` | the other end, for checks: datagrams back into blocks, decoded with `web/fec-decoder` |
+| `src/fetch-check.ts` | `subscribe-check --fetch`'s verdict: what the subscription got that a FETCH answer neither carried nor covered with an unknown range; the blocks of the FETCH interval |
 | `src/connect.ts` | the draft-18 `MoqtConnection` over the FAILS WebTransport client, pinned to the relay's certificate hash; the session's datagram ceiling and QUIC datagram counters |
 | `src/cli.ts`, `src/options.ts` | the publisher's command line and its options and defaults |
-| `scripts/subscribe-check.ts` | a Node subscriber through the relay: counts objects per track, compares each block's datagrams with what was sent, rebuilds each block and compares its frames with the clip |
+| `scripts/subscribe-check.ts` | a Node subscriber through the relay: counts objects per track, compares each block's datagrams with what was sent, rebuilds each block and compares its frames with the clip; FETCHes `src` and rung ranges and checks them against the subscription |
 | `scripts/player-check.mjs` | the Playa FEC test page (moq-playa `fec-with-moq-v2`), headless in the system Chrome |
 
 ## Tests
@@ -294,10 +295,74 @@ with INVALID_RANGE). Started while another subscriber holds the catalog, through
 `MOQX_CACHE=false` and a long `--catalog-interval`, only the publisher's answer to that FETCH can bring
 the catalog within the check's 10 s.
 
+`--fetch TRACK:G0-G1[:desc]` (repeatable) sends a standalone FETCH of groups G0 to G1 of `src` or a rung
+once `--secs` have passed, while still subscribed (`:desc` asks for descending group order), and waits up to `--fetch-secs` (30) for each to end. It
+fails unless each gets FETCH_OK and FIN, every fetched object the subscription also received has the
+same bytes, and every object the subscription received in the range was fetched or lies inside an End
+of Unknown Range, read in Location order as the publisher writes it: an ascending marker covers the
+range up to it, a descending one from it up to the oldest served group's last object. The output's `fetch` lists each answer (`objects`, `unknown`, `sameBytes`, `differ`,
+`notInSubscription`, `missed`, the time it took) and decodes the fetched groups' blocks with the
+subscription's datagrams alone and with the fetched objects added (`lostLive`, `repairedByFetch`,
+`lostWithFetch`), their frames compared with the clip. `blockDelayMs` is the median, p95 and maximum
+delay of a decoded block, from its slot (its first frame's LOC timestamp) to the arrival of its k-th
+datagram; both ends read the same clock only on one machine. With `--fetch`, `interval` gives the
+datagram loss, the lost blocks and `blockDelayMs` again over the blocks whose slot falls between the
+first FETCH sent and the last one ended (`interval.blocks`, first and last block); `--interval-secs D`,
+for a run without `--fetch`, stays subscribed D seconds after `--secs` and measures that stretch.
+
 ```sh
 node scripts/subscribe-check.ts --url https://127.0.0.1:4473/moq-relay --hash $HASH --ns NS --media $RUN/clip.mp4 \
-  --take 3 --secs 10 [--expect-all | --expect-recovered 1] [--catalog-fetch]
+  --take 3 --secs 10 [--expect-all | --expect-recovered 1] [--catalog-fetch] [--fetch src:G0-G1 ...]
 ```
+
+**Check FETCH for `src` and the rungs through moqx.** Not run yet. Start the publisher with
+`--serve-fetch` and follow moqx's log next to it: `docker logs -f $MOQX 2>&1 | grep -i 'upstream fetch'`
+beside the publisher's `FETCH N <track> ... served` lines shows which FETCHes moqx sent on. The groups
+in `--fetch` are absolute: block b is group b / blocks per group from the start of the run, and the
+publisher's `SUBSCRIBED src ... from G.O` line gives the group the subscription started at. A FETCH of
+`src:0-1000000` asks for the whole track: the part older than `--fetch-window` comes back as the
+unknown range, the rest is the full window. Since a fetched copy has no Datagram flag, also look for
+MALFORMED_TRACK in moqx's log and for a PUBLISH_DONE that ends the live subscription
+(subscribe-check's `tracks` stop growing, the publisher logs `UNSUBSCRIBED`):
+
+1. cache on, `src` subscribed, a whole-group FETCH of a group the subscription got
+   (`--fetch src:G-G`): does moqx ask the publisher for the group's tail?
+2. a FETCH of `rep3` with nobody subscribed to it (`--take 2 --fetch rep3:G0-G1`): forwarded and served;
+3. the publisher with `--drop-src 0.05`, a FETCH of groups the subscription got: does moqx ask the
+   publisher for the dropped objects (`notInSubscription` > 0 with the publisher's FETCH line), or
+   answer from its cache without them?
+4. moqx with `-e MOQX_CACHE=false`: every FETCH reaches the publisher.
+
+**Load check: FETCH next to the live datagrams.** It sets the `--fetch-kbps` default. Through moqx with
+`MOQX_CACHE=false`, the relay's egress (netem as below) capped at about 1.5 × the baseline's live rate
+(all tracks), with a queue of about 100 ms at that rate (`limit` in packets ≈ rate in bit/s × 0.1 /
+9600, for 1200-byte packets) so that FETCH traffic shows as delay and loss. The metrics are taken over
+the FETCH interval only, since the live seconds before it would dilute them: the subscriber's
+`interval` object, and the publisher's LATE lines for the blocks in `interval.blocks`. `--fetch-secs`
+must let the slowest arm finish: at least 1.2 × the window's bytes (every track, `--fetch-window` s of
+the live rate) ÷ `--fetch-kbps`, that is 1.2 × 30 s ÷ the arm's fraction of the live rate: 240 s at
+0.15 ×, 120 s at 0.3 ×, 80 s at 0.45 ×. A FETCH that runs past it ends the run with "not FIN", and the
+run is void, not a pass.
+
+```sh
+docker exec $MOQX-tc tc qdisc add dev eth0 root netem rate ${RATE}bit limit $LIMIT
+# with FETCH, N >= 3 runs per --fetch-kbps (0.15, 0.3 and 0.45 x the live rate): the full window of src and
+# every rung; FETCH_SECS 240, 120 and 80
+node scripts/subscribe-check.ts ... --take 3 --secs 40 --fetch-secs $FETCH_SECS \
+  --fetch src:0-1000000 --fetch rep1:0-1000000 --fetch rep2:0-1000000 --fetch rep3:0-1000000
+# baseline, N >= 3 runs: the live tracks only, over a stretch as long as the longest interval.secs of the FETCH runs
+node scripts/subscribe-check.ts ... --take 3 --secs 40 --interval-secs $INTERVAL
+# LATE blocks inside the interval, from the publisher's log (FIRST and LAST: interval.blocks)
+awk -v a=$FIRST -v b=$LAST '$2 == "LATE" { n = $4 + 0; if (n >= a && n <= b) c++ } END { print c + 0 }' publisher.log
+```
+
+Per run, the same seed and clip, all three over the interval: LATE blocks, the datagram loss
+(`interval.datagrams.lossPct`) and `interval.blockDelayMs`. A rate passes when, in every run, LATE
+blocks are at most the baseline's maximum, datagram loss at most the baseline's maximum + 1
+percentage point, and the p95 delay at most the baseline's maximum + 10 %; the default is the highest
+rate that passes. One more run, of checks 2 and 4 and one load arm, with `--gop-frames 24 --objects
+12` (two blocks per group, and one FETCH with `:desc`), takes the object stride and the descending
+marker across a relay.
 
 **Check with the Playa FEC player.** Build the examples of moq-playa `fec-with-moq-v2`. Its
 `FEC-WITH-MOQ.md` expects a `fec-with-moq` checkout next to it; `FEC_DECODER_SRC` points the build at
