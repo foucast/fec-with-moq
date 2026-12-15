@@ -653,7 +653,7 @@ test("catalog FETCH: the response's bytes, worked out by hand from draft 18 §11
 type Seen = Datagram & { block: number };
 interface MediaRun { c: FakeConn; pub: FecPublisher; lines: string[]; seen: Seen[] }
 interface MediaOptions {
-  window?: number; rungs?: number[]; media?: MediaBlocks; blocks?: number; fetchKbps?: number; plain?: string;
+  window?: number; rungs?: number[]; media?: MediaBlocks; blocks?: number; fetchKbps?: number; fetchShare?: number; plain?: string;
   at?: (d: Seen, r: MediaRun) => void; drop?: (d: Datagram) => boolean;
   /** Runs before the blocks start. */
   setup?: (r: MediaRun) => void;
@@ -663,7 +663,8 @@ async function mediaPub(o: MediaOptions = {}): Promise<MediaRun> {
   const m = o.media ?? media;
   const r = { c: new FakeConn(), lines: [], seen: [] } as unknown as MediaRun;
   r.pub = new FecPublisher({ url: "", namespace: "ns", media: m, catalog: CATALOG, rungs: o.rungs ?? RUNGS, blocks: o.blocks ?? 6,
-    catalogIntervalS: 3600, plain: o.plain, serveFetch: true, fetchWindowS: (o.window ?? 100) * m.gapS, fetchKbps: o.fetchKbps ?? 1e6,
+    catalogIntervalS: 3600, plain: o.plain, serveFetch: true, fetchWindowS: (o.window ?? 100) * m.gapS,
+    fetchKbps: "fetchKbps" in o ? o.fetchKbps : 1e6, fetchShare: o.fetchShare,
     clock: () => Date.now(), log: (l) => r.lines.push(l),
     drop: (d) => {
       const s = { ...d, block: d.group * m.blocksPerGroup + Math.floor(d.object / 256) };
@@ -1186,6 +1187,35 @@ test(`media FETCH stall: an acceptFetch, openFetchStream, write or closeFetchStr
       assert.equal(pub.mediaFetches.failed, n + 1);
       assert.ok(r.lines.includes(`FETCH ${id} rep1 standalone 0.0..9.0 failed, reset: no progress in ${FETCH_STALL_S} s`), r.lines.join("\n"));
     });
+  }
+});
+
+test("media FETCH pacing: by default 0.15 x the live payload rate of src and every rung over one loop; --fetch-kbps overrides it", async () => {
+  // one loop of the clip, 4 blocks: every datagram sent, over the loop's duration. By hand, each block is 10
+  // source symbols and 3 rungs of 2 repair symbols, 1126 B each, every 5 ms.
+  const r = await mediaPub({ blocks: media.blocks.length, fetchKbps: undefined });
+  assert.equal(media.blocks.length, 4);
+  assert.deepEqual(["src", "rep1", "rep2", "rep3"].map((t) => r.seen.filter((d) => d.track === t).length), [40, 8, 8, 8]);
+  const live = r.seen.reduce((n, d) => n + d.payload.length, 0) * 8 / (4 * media.gapS) / 1000;
+  assert.ok(Math.abs(live - 16 * 1126 * 8 / 0.005 / 1000) < 1e-6, String(live));
+  assert.ok(Math.abs(r.pub.fetchKbps - 0.15 * live) < 1e-6, `${r.pub.fetchKbps} kbit/s, live ${live}`);
+  assert.ok(r.lines.some((l) => l.endsWith("; paced to 4324 kbit/s, 0.15 × the 28826 kbit/s live payload rate of src and the rungs, "
+    + "all answers together")), r.lines.join("\n"));
+
+  // blocks of unequal sizes (block 2's frames three times as large): every block of the loop counts, not block 0's alone
+  const big = new MediaBlocks({ codec: "av01.0.04M.08", width: 2, height: 2, fps: 60,
+    samples: samples.map((x, i) => (i >= 24 && i < 36 ? { ...x, payload: new Uint8Array(2700).fill(i) } : x)) }, 12, 0.005, 24);
+  const u = await mediaPub({ media: big, blocks: 4, fetchKbps: undefined });
+  const uLive = u.seen.reduce((n, d) => n + d.payload.length, 0) * 8 / (4 * big.gapS) / 1000;
+  assert.ok(uLive > live * 1.1, `${uLive} ${live}`);
+  assert.ok(Math.abs(u.pub.fetchKbps - 0.15 * uLive) < 1e-6, `${u.pub.fetchKbps} kbit/s, live ${uLive}`);
+
+  const share = await mediaPub({ blocks: 1, fetchKbps: undefined, fetchShare: 0.3 });
+  assert.ok(Math.abs(share.pub.fetchKbps - 0.3 * live) < 1e-6, String(share.pub.fetchKbps));
+  for (const fetchShare of [undefined, 0.3]) {
+    const set = await mediaPub({ blocks: 1, fetchKbps: 250, fetchShare });
+    assert.equal(set.pub.fetchKbps, 250);
+    assert.ok(set.lines.some((l) => l.endsWith("; paced to 250 kbit/s, set by --fetch-kbps, all answers together")), set.lines.join("\n"));
   }
 });
 

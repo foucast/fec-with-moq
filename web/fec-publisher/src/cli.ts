@@ -1,6 +1,6 @@
 // node src/cli.ts --url https://127.0.0.1:4473/moq-relay --hash HEX --ns NS --media clip.mp4 [--rungs 0.15,0.15,0.15]
 // [--drop-src 0.05] [--seed 7] [--pace-source 0.5] [--pace-repair 0.4] [--serve-fetch [--fetch-window 30]
-// [--fetch-kbps 197]] [--secs 60]
+// [--fetch-share 0.15 | --fetch-kbps K]] [--secs 60]
 // Pacing is on by default (0.5 / 0.4); --pace-source 0 --pace-repair 0 sends back to back.
 
 import { readFileSync } from "node:fs";
@@ -12,13 +12,13 @@ import { MediaBlocks } from "./media.ts";
 import { readVideoTrack } from "./mp4.ts";
 import { blockLimitErrors, sourceDropper, SOURCE_TRACK } from "./producer.ts";
 import { FecPublisher } from "./publisher.ts";
-import { fetchError, pacingError, PUBLISHER_OPTIONS } from "./options.ts";
+import { fetchError, fetchOptions, pacingError, PUBLISHER_OPTIONS } from "./options.ts";
 
 const { values: a } = parseArgs({ options: PUBLISHER_OPTIONS, allowNegative: true });
 if (!a.url || !a.ns || !a.media) {
   console.error("usage: node src/cli.ts --url URL [--hash SHA256HEX] --ns NS --media CLIP.mp4 [--rungs F,F,F | --rungs ''] "
     + "[--objects 12] [--gap 0.2] [--gop-frames N] [--drop-src P] [--seed N] [--pace-source 0.5] [--pace-repair 0.4] "
-    + "[--serve-fetch | --no-serve-fetch] [--fetch-window 30] [--fetch-kbps 197] [--secs S]");
+    + "[--serve-fetch | --no-serve-fetch] [--fetch-window 30] [--fetch-share 0.15 | --fetch-kbps K] [--secs S]");
   process.exit(2);
 }
 
@@ -28,8 +28,8 @@ const refuse = (why: string): never => { console.error(`REFUSED ${a.media}: ${wh
 const paceSource = Number(a["pace-source"]), paceRepair = Number(a["pace-repair"]);
 const paceWhy = pacingError(paceSource, paceRepair);
 if (paceWhy) refuse(paceWhy);
-const fetchWindowS = Number(a["fetch-window"]), fetchKbps = Number(a["fetch-kbps"]);
-const fetchWhy = fetchError(fetchWindowS, fetchKbps);
+const fetchOpts = fetchOptions(a);
+const fetchWhy = fetchError(fetchOpts);
 if (fetchWhy) refuse(fetchWhy);
 const track = readVideoTrack(new Uint8Array(readFileSync(a.media)));
 let media!: MediaBlocks;
@@ -51,7 +51,7 @@ const pub = new FecPublisher({
   catalogIntervalS: Number(a["catalog-interval"]),
   drop: sourceDropper(Number(a["drop-src"]), Number(a.seed)),
   paceSource, paceRepair,
-  serveFetch: a["serve-fetch"], fetchWindowS, fetchKbps,
+  serveFetch: a["serve-fetch"], fetchWindowS: fetchOpts.windowS, fetchShare: fetchOpts.share, fetchKbps: fetchOpts.kbps,
   log: say,
   // SESSION-DEAD: a publisher whose session is gone exits with status 4.
   onFatal: () => void stop(4),

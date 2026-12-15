@@ -2,7 +2,7 @@
 // loses datagrams at a realistic bitrate (README, "Pacing"). FETCH for src and the rungs is off by
 // default until a fetched copy can carry the Datagram flag (README, "FETCH for src and the rungs").
 
-import { FETCH_KBPS, FETCH_WINDOW_S } from "./publisher.ts";
+import { FETCH_SHARE, FETCH_WINDOW_S } from "./publisher.ts";
 
 export const PUBLISHER_OPTIONS = {
   url: { type: "string" }, hash: { type: "string" }, ns: { type: "string" }, media: { type: "string" },
@@ -13,7 +13,7 @@ export const PUBLISHER_OPTIONS = {
   "plain-track": { type: "string", default: "video" },
   "pace-source": { type: "string", default: "0.5" }, "pace-repair": { type: "string", default: "0.4" },
   "serve-fetch": { type: "boolean", default: false }, "fetch-window": { type: "string", default: String(FETCH_WINDOW_S) },
-  "fetch-kbps": { type: "string", default: String(FETCH_KBPS) },
+  "fetch-share": { type: "string", default: String(FETCH_SHARE) }, "fetch-kbps": { type: "string" },
 } as const;
 
 /**
@@ -27,9 +27,25 @@ export function pacingError(source: number, repair: number): string | undefined 
   if (source + repair >= 1) return `--pace-source ${source} + --pace-repair ${repair} = ${source + repair}: must be under 1`;
 }
 
-/** Why --fetch-window / --fetch-kbps can't be used, or undefined: each a finite number over 0. */
-export function fetchError(windowS: number, kbps: number): string | undefined {
-  for (const [name, v, what] of [["--fetch-window", windowS, "seconds"], ["--fetch-kbps", kbps, "kbit/s"]] as const) {
-    if (!Number.isFinite(v) || v <= 0) return `${name} ${v}: ${what}, a finite number over 0`;
+/**
+ * --fetch-window, --fetch-share and --fetch-kbps as numbers. kbps is undefined unless --fetch-kbps was given;
+ * when it was, it overrides the share.
+ */
+export function fetchOptions(a: { "fetch-window": string; "fetch-share": string; "fetch-kbps"?: string }):
+  { windowS: number; share: number; kbps?: number } {
+  return { windowS: Number(a["fetch-window"]), share: Number(a["fetch-share"]),
+    kbps: a["fetch-kbps"] === undefined ? undefined : Number(a["fetch-kbps"]) };
+}
+
+/**
+ * Why --fetch-window / --fetch-share / --fetch-kbps can't be used, or undefined: the window and the kbit/s
+ * (when given) each a finite number over 0, the share over 0 and at most 1.
+ */
+export function fetchError(o: { windowS: number; share: number; kbps?: number }): string | undefined {
+  const { windowS, share, kbps } = o;
+  if (!Number.isFinite(windowS) || windowS <= 0) return `--fetch-window ${windowS}: seconds, a finite number over 0`;
+  if (!Number.isFinite(share) || share <= 0 || share > 1) {
+    return `--fetch-share ${share}: a share of the live payload rate of src and the rungs, over 0 and at most 1`;
   }
+  if (kbps !== undefined && (!Number.isFinite(kbps) || kbps <= 0)) return `--fetch-kbps ${kbps}: kbit/s, a finite number over 0`;
 }
