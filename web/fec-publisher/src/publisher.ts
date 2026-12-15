@@ -57,8 +57,24 @@ export const FETCH_STALL_S = 10;
 /** The media FETCH window, in seconds of blocks (default). */
 export const FETCH_WINDOW_S = 30;
 
-/** Every media FETCH answer together is paced to this many kbit/s (default: the highest rate that passed the load check). */
-export const FETCH_KBPS = 197;
+/**
+ * Every media FETCH answer together is paced to this share of the live payload rate of `src` and the rungs
+ * (default): the highest that passed the load check against moqx, with the link capped at 1.5 × the live rate.
+ */
+export const FETCH_SHARE = 0.15;
+
+/** A block's payload on `src` and every rung, in bytes: its k source symbols and the rungs' repair, one datagram each. */
+function blockPayloadBytes(media: MediaBlocks, rungs: number[], b: number): number {
+  const k = layoutBlock(media.objects(b, 0).map((o) => o.length)).k;
+  return (k + (rungs.length ? rungSlices(k, rungs).at(-1)!.stop : 0)) * maxPayload(media.n);
+}
+
+/** The payload bit rate of `src` and every rung, in kbit/s: every block of one loop of the clip, over the loop's duration. */
+export function livePayloadKbps(media: MediaBlocks, rungs: number[]): number {
+  let bytes = 0;
+  for (let b = 0; b < media.blocks.length; b++) bytes += blockPayloadBytes(media, rungs, b);
+  return bytes * 8 / (media.blocks.length * media.gapS) / 1000;
+}
 
 /** Rejects if `p` hasn't settled within FETCH_STALL_S. */
 function unstalled<T>(p: Promise<T>): Promise<T> {
@@ -113,8 +129,10 @@ export interface PublisherOptions {
   serveFetch?: boolean;
   /** The window a media FETCH is answered from, in seconds of blocks (default FETCH_WINDOW_S). */
   fetchWindowS?: number;
-  /** The pace of every media FETCH answer together, in kbit/s (default FETCH_KBPS). */
+  /** The pace of every media FETCH answer together, in kbit/s; overrides fetchShare. */
   fetchKbps?: number;
+  /** The pace of every media FETCH answer together, as a share of livePayloadKbps (default FETCH_SHARE). */
+  fetchShare?: number;
   /** The FETCH pacer's clock, in ms (default performance.now; a test hands in one it can mock). */
   clock?: () => number;
   log?: (line: string) => void;
@@ -175,6 +193,8 @@ export class FecPublisher {
   /** Media FETCHes served at once, and queued at most. */
   private readonly fetchLimit: number;
   private readonly pacer: Pacer;
+  /** The pace of every media FETCH answer together, in kbit/s: fetchKbps, or fetchShare of livePayloadKbps. */
+  readonly fetchKbps: number;
   /** The block loop sent all `blocks` blocks and every repair queue has settled: the tracks have ended. */
   private ended = false;
   private readonly failLog = new Map<string, FailLog>();
@@ -205,7 +225,8 @@ export class FecPublisher {
         o.media.blocksPerGroup);
     }
     this.fetchLimit = 1 + o.rungs.length;
-    this.pacer = new Pacer(o.fetchKbps ?? FETCH_KBPS, o.clock ?? (() => performance.now()));
+    this.fetchKbps = o.fetchKbps ?? (o.fetchShare ?? FETCH_SHARE) * livePayloadKbps(o.media, o.rungs);
+    this.pacer = new Pacer(this.fetchKbps, o.clock ?? (() => performance.now()));
   }
 
   async start(): Promise<void> {
@@ -509,11 +530,12 @@ export class FecPublisher {
   private logFetchWindow(): void {
     const { media, rungs } = this.o, s = this.o.fetchWindowS ?? FETCH_WINDOW_S;
     const blocks = fetchWindowBlocks(s, media.gapS);
-    const k = layoutBlock(media.objects(0, 0).map((o) => o.length)).k;
-    const block = (k + (rungs.length ? rungSlices(k, rungs).at(-1)!.stop : 0)) * maxPayload(media.n);
+    const pace = this.o.fetchKbps !== undefined ? `${this.fetchKbps} kbit/s, set by --fetch-kbps`
+      : `${this.fetchKbps.toFixed(0)} kbit/s, ${this.o.fetchShare ?? FETCH_SHARE} × the ${livePayloadKbps(media, rungs).toFixed(0)} `
+        + "kbit/s live payload rate of src and the rungs";
     this.log(`FETCH serving on for src and the rungs: window ${s} s = ${blocks} blocks of every track, about `
-      + `${(blocks * block / 1e6).toFixed(1)} MB of payload at block 0's size, up to twice that with the answers in flight; `
-      + `paced to ${this.o.fetchKbps ?? FETCH_KBPS} kbit/s in all`);
+      + `${(blocks * blockPayloadBytes(media, rungs, 0) / 1e6).toFixed(1)} MB of payload at block 0's size, up to twice that with the answers in flight; `
+      + `paced to ${pace}, all answers together`);
   }
 
   /**

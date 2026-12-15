@@ -159,10 +159,23 @@ How it sends:
     sends with Retry Interval 0, "should not be retried" (§10.6.2): a last resort. Memory: the window
     is up to 295 kB of payload per block (256 datagrams of 1152 B), 44 MB at 30 s and a 0.2 s gap, and
     the answers in flight at most as much again; the startup log states the estimate at block 0's size.
-  - **Pacing and stalls.** All the answers together are paced to `--fetch-kbps` (197 kbit/s, set by
-    the load check against moqx below), next to the live datagrams. An answer
-    whose FETCH_OK, stream opening, write or FIN makes no progress for 10 s is reset; waiting for the
-    pacer or in the queue doesn't count, and there is no overall deadline.
+  - **Pacing.** All the answers together are paced, next to the live datagrams, to `--fetch-share`
+    (0.15) × the live payload rate of `src` and every rung, or to `--fetch-kbps` when it is given. The
+    publisher works that rate out at startup from the clip, not by measuring: the payload of every
+    block of one loop, source and repair datagrams, over the loop's duration, at the block sizes the
+    window estimate uses. The startup log states the resulting kbit/s and whether it came from the
+    share or from `--fetch-kbps`. With the default rungs, the README's 360p clip gives 1181 kbit/s,
+    so 177 kbit/s, and the 1080p clip (`--gop-frames 120`) 6735 kbit/s, so 1010 kbit/s.
+  - **Where 0.15 comes from.** The load check against moqx `68fb30e` below capped the relay's link at
+    1.5 × the live rate: 0.15 × passed (197 kbit/s for the 360p clip, 0.15 × the 1313 kbit/s that
+    stream measured on the wire with its packet overhead, so the payload rule above gives a little
+    less), 0.3 × and 0.45 × did not. The share assumes the path carries at least 1.5 × the live rate;
+    a tighter link needs a lower share. 1080p hasn't been checked.
+  - **How long an answer takes.** At 0.15 × the live rate, one block of every track takes about
+    `--gap` / 0.15 (1.3 s at 0.2 s), and the full window of every track about 6.7 × `--fetch-window`
+    (200 s at 30 s). A FETCH of one track takes its share of that.
+  - **Stalls.** An answer whose FETCH_OK, stream opening, write or FIN makes no progress for 10 s is
+    reset; waiting for the pacer or in the queue doesn't count, and there is no overall deadline.
   - **The counters.** `media fetch served N refused N failed N cancelled N queued N objects N
     beyond-window N`: queued are those that waited, objects those sent, beyond-window the answers with
     an unknown range.
@@ -215,7 +228,8 @@ How it sends:
 | `--plain-track` | video | the plain track's name in the catalog; `''` for no plain track |
 | `--serve-fetch` / `--no-serve-fetch` | off | answer FETCH for `src` and the rungs (the catalog's is always answered) |
 | `--fetch-window` | 30 | seconds of blocks a FETCH for `src` and the rungs is answered from, rounded half to even to whole blocks, at least one |
-| `--fetch-kbps` | 197 | the pace of all FETCH answers for `src` and the rungs together, in kbit/s (set by the load check) |
+| `--fetch-share` | 0.15 | the pace of all FETCH answers for `src` and the rungs together, as a share of the live payload rate of `src` and every rung; over 0 and at most 1 |
+| `--fetch-kbps` | | the same pace in kbit/s; when given, it overrides `--fetch-share` |
 | `--secs` | | stop after this many seconds (default: run until Ctrl-C) |
 
 ## Files
@@ -324,8 +338,8 @@ node scripts/subscribe-check.ts --url https://127.0.0.1:4473/moq-relay --hash $H
 ```
 
 **Check FETCH for `src` and the rungs through moqx.** Checks 1 to 4 below passed against moqx `68fb30e`
-on 2026-12-15, and so did checks 2 and 4 with two blocks per group (`reviews/fec-publisher/issue-22-e2e/RESULTS.md`
-in the team workspace). Start the publisher with
+on 2026-12-15, and so did checks 2 and 4 with two blocks per group; each check's result follows it.
+Start the publisher with
 `--serve-fetch` and follow moqx's log next to it: `docker logs -f $MOQX 2>&1 | grep -i 'upstream fetch'`
 beside the publisher's `FETCH N <track> ... served` lines shows which FETCHes moqx sent on. The groups
 in `--fetch` are absolute: block b is group b / blocks per group from the start of the run, and the
@@ -337,14 +351,21 @@ a PUBLISH_DONE that ends the live subscription (subscribe-check's `tracks` stop 
 logs `UNSUBSCRIBED`):
 
 1. cache on, `src` subscribed, a whole-group FETCH of a group the subscription got
-   (`--fetch src:G-G`): does moqx ask the publisher for the group's tail?
-2. a FETCH of `rep3` with nobody subscribed to it (`--take 2 --fetch rep3:G0-G1`): forwarded and served;
+   (`--fetch src:G-G`): does moqx ask the publisher for the group's tail? Yes: moqx served the group
+   from its cache and asked the publisher only for what follows its last object (empty here). No
+   MALFORMED_TRACK, and a second subscriber stayed subscribed throughout with no block lost.
+2. a FETCH of `rep3` with nobody subscribed to it (`--take 2 --fetch rep3:G0-G1`): forwarded and served.
+   It was, with every object.
 3. the publisher with `--drop-src 0.05`, a FETCH of groups the subscription got: does moqx ask the
    publisher for the dropped objects (`notInSubscription` > 0 with the publisher's FETCH line), or
-   answer from its cache without them?
-4. moqx with `-e MOQX_CACHE=false`: every FETCH reaches the publisher.
+   answer from its cache without them? It asks: one upstream FETCH per dropped object, plus each
+   group's tail. The fetched copies, without the Datagram flag, filled the holes in moqx's cache with
+   no MALFORMED_TRACK and no PUBLISH_DONE on the live subscription. A fetched copy of an object moqx
+   already held never came up, since moqx asks upstream only for what it lacks.
+4. moqx with `-e MOQX_CACHE=false`: every FETCH reaches the publisher. All three did (`src`, `rep3`, and
+   `src` with `:desc`), each answered with the subscription's bytes and a FIN.
 
-**Load check: FETCH next to the live datagrams.** It sets the `--fetch-kbps` default. Through moqx with
+**Load check: FETCH next to the live datagrams.** It sets the `--fetch-share` default. Through moqx with
 `MOQX_CACHE=false`, the relay's egress (netem as below) capped at about 1.5 × the baseline's live rate
 (all tracks), with a queue of about 100 ms at that rate (`limit` in packets ≈ rate in bit/s × 0.1 /
 9600, for 1200-byte packets) so that FETCH traffic shows as delay and loss. The metrics are taken over
@@ -373,16 +394,19 @@ awk -v a=$FIRST -v b=$LAST '$2 == "LATE" { n = $4 + 0; if (n >= a && n <= b) c++
 Per run, the same seed and clip, all three over the interval: LATE blocks, the datagram loss
 (`interval.datagrams.lossPct`) and `interval.blockDelayMs`. A rate passes when, in every run, LATE
 blocks are at most the baseline's maximum, datagram loss at most the baseline's maximum + 1
-percentage point, and the p95 delay at most the baseline's maximum + 10 %; the default is the highest
-rate that passes. Run on 2026-12-15 against moqx `68fb30e` with the 360p clip (live rate 1313 kbit/s, netem
-`rate 1970000bit limit 21`, 3 runs per arm): 197 kbit/s passed (p95 114 ms against the baseline's 112 ms
-maximum, no loss, no LATE block); 394 kbit/s missed the delay limit in one run (p95 124 ms, limit
-123.2 ms); 591 kbit/s missed it in every run (p95 175 to 176 ms; its 0.7 % loss was within the limit). So
-the default is 197 kbit/s, 0.15 × this clip's live rate; it was not measured on a stream with a higher live
-rate (same RESULTS.md).
-One more run, of checks 2 and 4 and one load arm, with `--gop-frames 24 --objects
-12` (two blocks per group, and one FETCH with `:desc`), takes the object stride and the descending
-marker across a relay.
+percentage point, and the p95 delay at most the baseline's maximum + 10 %; the default share is the
+highest that passes. Run on 2026-12-15 against moqx `68fb30e` with the 360p clip (live rate 1313 kbit/s
+on the wire, netem `rate 1970000bit limit 21`, 3 runs per arm; the baseline's maxima: p95 112 ms, no
+loss, 19 LATE blocks, from one stall of the shared machine): 0.15 × (197 kbit/s) passed in every run
+(p95 114 ms, no loss, no LATE block); 0.3 × (394 kbit/s) missed the delay limit of 123.2 ms in one run
+of three (p95 124 ms); 0.45 × (591 kbit/s) missed it in every run (p95 175 to 176 ms; its 0.7 % loss
+was within the limit). Every answer had FETCH_OK, a FIN and the subscription's bytes, and no session
+closed. So the default share is 0.15.
+
+Checks 2 and 4 also passed with `--gop-frames 24 --objects 12` (two blocks per group, with `:desc`
+FETCHes), so the object stride and the descending order cross moqx; those FETCHes ended inside the
+window, so the descending marker did not cross it. Still to run: one load arm with two blocks per
+group, and, optionally, a 1080p arm at 0.15 ×.
 
 **Check with the Playa FEC player.** Build the examples of moq-playa `fec-with-moq-v2`. Its
 `FEC-WITH-MOQ.md` expects a `fec-with-moq` checkout next to it; `FEC_DECODER_SRC` points the build at
