@@ -1,6 +1,6 @@
 // node src/cli.ts --url https://127.0.0.1:4473/moq-relay --hash HEX --ns NS --media clip.mp4 [--rungs 0.15,0.15,0.15]
 // [--drop-src 0.05] [--seed 7] [--pace-source 0.5] [--pace-repair 0.4] [--serve-fetch [--fetch-window 30]
-// [--fetch-kbps 2000]] [--secs 60]
+// [--fetch-kbps 197]] [--secs 60]
 // Pacing is on by default (0.5 / 0.4); --pace-source 0 --pace-repair 0 sends back to back.
 
 import { readFileSync } from "node:fs";
@@ -18,7 +18,7 @@ const { values: a } = parseArgs({ options: PUBLISHER_OPTIONS, allowNegative: tru
 if (!a.url || !a.ns || !a.media) {
   console.error("usage: node src/cli.ts --url URL [--hash SHA256HEX] --ns NS --media CLIP.mp4 [--rungs F,F,F | --rungs ''] "
     + "[--objects 12] [--gap 0.2] [--gop-frames N] [--drop-src P] [--seed N] [--pace-source 0.5] [--pace-repair 0.4] "
-    + "[--serve-fetch | --no-serve-fetch] [--fetch-window 30] [--fetch-kbps 2000] [--secs S]");
+    + "[--serve-fetch | --no-serve-fetch] [--fetch-window 30] [--fetch-kbps 197] [--secs S]");
   process.exit(2);
 }
 
