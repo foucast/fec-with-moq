@@ -337,10 +337,9 @@ node scripts/subscribe-check.ts --url https://127.0.0.1:4473/moq-relay --hash $H
   --take 3 --secs 10 [--expect-all | --expect-recovered 1] [--catalog-fetch] [--fetch src:G0-G1 ...]
 ```
 
-**Check FETCH for `src` and the rungs through moqx.** Checks 1 to 4 below passed against moqx `68fb30e`
-on 2026-12-15, and so did checks 2 and 4 with two blocks per group; each check's result follows it.
-Start the publisher with
-`--serve-fetch` and follow moqx's log next to it: `docker logs -f $MOQX 2>&1 | grep -i 'upstream fetch'`
+**Check FETCH for `src` and the rungs through moqx.** Checks 1 to 4 below passed against moqx `68fb30e`,
+and so did checks 2 and 4 with two blocks per group; each check's result follows it. Start the
+publisher with `--serve-fetch` and follow moqx's log next to it: `docker logs -f $MOQX 2>&1 | grep -i 'upstream fetch'`
 beside the publisher's `FETCH N <track> ... served` lines shows which FETCHes moqx sent on. The groups
 in `--fetch` are absolute: block b is group b / blocks per group from the start of the run, and the
 publisher's `SUBSCRIBED src ... from G.O` line gives the group the subscription started at. A FETCH of
@@ -395,7 +394,7 @@ Per run, the same seed and clip, all three over the interval: LATE blocks, the d
 (`interval.datagrams.lossPct`) and `interval.blockDelayMs`. A rate passes when, in every run, LATE
 blocks are at most the baseline's maximum, datagram loss at most the baseline's maximum + 1
 percentage point, and the p95 delay at most the baseline's maximum + 10 %; the default share is the
-highest that passes. Run on 2026-12-15 against moqx `68fb30e` with the 360p clip (live rate 1313 kbit/s
+highest that passes. Against moqx `68fb30e`, with the 360p clip (live rate 1313 kbit/s
 on the wire, netem `rate 1970000bit limit 21`, 3 runs per arm; the baseline's maxima: p95 112 ms, no
 loss, 19 LATE blocks, from one stall of the shared machine): 0.15 × (197 kbit/s) passed in every run
 (p95 114 ms, no loss, no LATE block); 0.3 × (394 kbit/s) missed the delay limit of 123.2 ms in one run
