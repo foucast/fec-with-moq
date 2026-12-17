@@ -1,6 +1,6 @@
 // What a media FETCH is answered from: each datagram of `src` and the rungs as it was sent, for the
 // last `windowBlocks` blocks whose source is out plus the block being sent, the same span on every
-// track (as the Python publisher's ScheduleHistory). Each block's k is kept for the whole run: with
+// track. Each block's k is kept for the whole run: with
 // the rung fractions it gives every track's Locations in any block, so the newest evicted block's
 // last Location and a group's last object come from the schedule, not from what is still held.
 
@@ -14,7 +14,7 @@ export interface HeldObject extends Location { payload: Uint8Array }
 /** What a FETCH is answered from: the objects held in its range, their payload bytes, and the newest evicted Location then. */
 export interface Snapshot { objects: HeldObject[]; bytes: number; evictedThrough: Location | undefined }
 
-/** A window of `seconds` in blocks of `gapS` seconds: at least one, rounded half to even as Python's round(). */
+/** A window of `seconds` in blocks of `gapS` seconds: at least one, rounded half to even. */
 export function fetchWindowBlocks(seconds: number, gapS: number): number {
   return Math.max(1, roundHalfEven(seconds / gapS));
 }
