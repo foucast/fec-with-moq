@@ -405,8 +405,9 @@ closed. So the default share is 0.15.
 
 Checks 2 and 4 also passed with `--gop-frames 24 --objects 12` (two blocks per group, with `:desc`
 FETCHes), so the object stride and the descending order cross moqx; those FETCHes ended inside the
-window, so the descending marker did not cross it. Still to run: one load arm with two blocks per
-group, and, optionally, a 1080p arm at 0.15 ×.
+window, so the descending marker did not cross it. The load arm with two blocks per group passed too,
+at 197 kbit/s (p95 115 to 121 ms against a limit of 124.3 ms, no loss, no LATE block). Still to run,
+optionally: a 1080p arm at 0.15 ×.
 
 **Check with the Playa FEC player.** Build the examples of moq-playa `fec-with-moq-v2`. Its
 `FEC-WITH-MOQ.md` expects a `fec-with-moq` checkout next to it; `FEC_DECODER_SRC` points the build at
