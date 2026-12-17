@@ -11,11 +11,11 @@ export interface SeenItem { at: Loc; unknown: boolean }
 const before = (a: Loc, b: Loc) => a[0] < b[0] || (a[0] === b[0] && a[1] < b[1]);
 
 /**
- * Whether an End of Unknown Range of the response covers l. Read in Location order (§11.4.4.2; M2 of
- * the GH#22 plan), a marker covers what lies between the last object serialized before it and its own
- * Location: ascending, after that object up to the marker; descending, from the marker up to before
- * that object, which with the marker last is the oldest served group's last object. With no object
- * before it, a marker reaches the edge of the range.
+ * Whether an End of Unknown Range of the response covers l. Read in Location order (§11.4.4.2), a
+ * marker covers what lies between the last object serialized before it and its own Location: ascending,
+ * after that object up to the marker; descending, from the marker up to before that object, which with
+ * the marker last is the oldest served group's last object. With no object before it, a marker reaches
+ * the edge of the range.
  */
 export function coveredByUnknown(items: readonly SeenItem[], descending: boolean): (l: Loc) => boolean {
   const spans: { marker: Loc; prior?: Loc }[] = [];

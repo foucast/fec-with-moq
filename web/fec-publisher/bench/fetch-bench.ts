@@ -1,11 +1,11 @@
-// A media FETCH answered two ways, before either is integrated (plan for GH#22, 4.1): A regenerates
-// each block asked for from the schedule (a rung encodes only its own repair rows, `src` encodes
-// nothing), B sends from a ring of the last WINDOW blocks' datagrams, recorded as they were sent.
-// The window is filled by producing its blocks back to back, not in real time. Per run, in a fresh
-// process: CPU and wall time of a full-window FETCH of each track with nothing else running; the
-// event-loop delay while a recovery (every track at once) runs next to live sending at the block
-// rate; and B's heap plus arrayBuffers with a full window. The driver runs each arm RUNS times per
-// block size and checks the medians against the criterion written in the plan before any run.
+// A media FETCH answered two ways: A regenerates each block asked for from the schedule (a rung encodes
+// only its own repair rows, `src` encodes nothing), B sends from a ring of the last WINDOW blocks'
+// datagrams, recorded as they were sent. The window is filled by producing its blocks back to back, not
+// in real time. Per run, in a fresh process: CPU and wall time of a full-window FETCH of each track
+// with nothing else running; the event-loop delay while a recovery (every track at once) runs next to
+// live sending at the block rate; and B's heap plus arrayBuffers with a full window. The driver runs
+// each arm RUNS times per block size and checks the medians against the criteria in `drive`
+// ((1) event-loop delay, (2) CPU per FETCH, (3) heap ≤ 64 MB).
 //
 //   node bench/fetch-bench.ts [runs]          # the driver
 //   node --expose-gc bench/fetch-bench.ts --one A|B <object kB>

@@ -627,7 +627,7 @@ test("catalog FETCH: the response's bytes, worked out by hand from draft 18 §11
   const { c, pub } = await catalogPub(n);
   // FETCH_HEADER: Type 0x05, Request ID; one-byte vi64s below 128 (§1.4.1)
   // End of Unknown Range: Serialization Flags 0x10C as a two-byte vi64 (0x81 0x0C), Group, Object,
-  // and @openmoq 0.7.0's zero Payload Length, gone on the upgrade to openmoq/moq-playa 969cdff (README, known issue)
+  // and the zero Payload Length @openmoq 0.7.0 writes (README, "Known issue")
   // An object: Flags 0x1F (Subgroup ID present 0x03, Object ID Delta 0x04, Group ID Delta 0x08,
   // Priority 0x10), Group ID Delta, Subgroup ID 0, Object ID 0 (absolute: a Group ID Delta is present),
   // Priority 128, Payload Length 2, the payload (§11.4.4.1)
@@ -649,7 +649,9 @@ test("catalog FETCH: the response's bytes, worked out by hand from draft 18 §11
 // FETCH for `src` and the rungs, answered from the window of the datagrams sent. `seen` is every
 // datagram as the publisher sent it (dropped ones included), its block worked out from the address;
 // `at` runs at each one, once it is in the window. The window is in blocks; fetchKbps is high enough
-// that pacing doesn't show unless a test sets it. The pacer reads Date.now, which mockClock mocks.
+// that pacing doesn't show unless a test sets it. The pacer reads Date.now, which mockClock mocks. A
+// test's leading comment names the Python tests it matches (`tests/test_fetch_server.py`,
+// `tests/test_fetch_objects.py`, `tests/test_catalog_fetch.py`).
 type Seen = Datagram & { block: number };
 interface MediaRun { c: FakeConn; pub: FecPublisher; lines: string[]; seen: Seen[] }
 interface MediaOptions {
@@ -789,9 +791,8 @@ test("media FETCH: descending with the window's floor mid-group, the oldest grou
   // vi64 (§1.4.1): one byte below 128, two (10 then 14 bits) below 16384
   const len = [0x80 | (p >> 8), p & 0xff];
   const payload = (g: number, o: number) => [...r.seen.find((d) => d.track === "src" && d.group === g && d.object === o)!.payload];
-  // FETCH_HEADER; End of Unknown Range 0x10C at 1.9 (its trailing 0: @openmoq 0.7.0's Payload Length, gone on the upgrade
-  // to openmoq/moq-playa 969cdff; README, known issue); then Flags 0x17 (Subgroup ID explicit, Object ID Delta, Priority; no Group
-  // ID Delta), Subgroup 0, Object ID Delta 256 - 9 = 247 (0x80 0xf7: the prior advanced to the marker),
+  // FETCH_HEADER; End of Unknown Range 0x10C at 1.9 (its trailing 0: @openmoq 0.7.0, README, "Known issue"); then Flags 0x17
+  // (Subgroup ID explicit, Object ID Delta, Priority; no Group ID Delta), Subgroup 0, Object ID Delta 256 - 9 = 247 (0x80 0xf7: the prior advanced to the marker),
   // Priority 128, Payload Length (two bytes), the payload
   const bytes = [0x05, Number(f), 0x81, 0x0c, 1, 9, 0, 0x17, 0, 0x80, 0xf7, 0x80, ...len, ...payload(1, 256)];
   // the rest of block 3, each Object ID Delta 1
@@ -805,7 +806,7 @@ test("media FETCH: one block per group, descending past the window: the oldest s
   const perGroup = new MediaBlocks({ codec: "av01.0.04M.08", width: 2, height: 2, fps: 60, samples: slowSamples }, 12, 0.005, 12);
   const r = await mediaPub({ media: perGroup, blocks: 4, window: 2 });
   // groups 2 and 3 are held. Read in Location order, the marker at Start covers 1.3 up to 2.9, the last object
-  // serialized before it, so group 2's served objects below its last as well: the over-claim of M2, pinned
+  // serialized before it, so group 2's served objects below its last as well (README, "The descending marker")
   assert.deepEqual((await answer(r.c, r.c.standalone("src", [1, 3], [9, 0], { order: 2n }))).items,
     [...on(r, "src", [3]), ...on(r, "src", [2]), marker(1, 3)]);
 });

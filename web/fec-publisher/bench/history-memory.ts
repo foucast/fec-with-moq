@@ -1,13 +1,13 @@
-// The memory of the window a media FETCH is answered from, measured on FetchHistory itself: the
-// bench's ring (B in fetch-bench.ts) was a prototype that keeps each datagram as produced, while
-// FetchHistory keeps an object of its own with two BigInts per datagram. Each run, in a fresh process,
-// fills a 30 s window at a 0.2 s gap (150 blocks) as the publisher feeds it, back to back: begin, the
-// source, sourceOut, then the repair. It reports heap plus arrayBuffers for the whole process and for
-// the window alone (after filling minus before), for FetchHistory (H) and the prototype ring (R) side by
-// side, and checks H's median against the bench's 64 MB (plan 4.1, (3)). The figure is read once the
-// gc has settled: three gc passes 100 ms apart, since the backing stores of freed ArrayBuffers are
-// released after the gc and a reading right after one gc, as fetch-bench.ts takes it, still counts
-// some of them (`oneGcMB`, kept to show the difference).
+// The memory of the window a media FETCH is answered from, measured on FetchHistory itself: the ring of
+// fetch-bench.ts (arm B) keeps each datagram as produced, while FetchHistory keeps an object of its own
+// with two BigInts per datagram. Each run, in a fresh process, fills a 30 s window at a 0.2 s gap (150
+// blocks) as the publisher feeds it, back to back: begin, the source, sourceOut, then the repair. It
+// reports heap plus arrayBuffers for the whole process and for the window alone (after filling minus
+// before), for FetchHistory (H) and the ring of fetch-bench.ts (R) side by side, and checks H's median
+// against fetch-bench.ts's 64 MB criterion (3). The figure is read once the gc has settled: three gc
+// passes 100 ms apart, since the backing stores of freed ArrayBuffers are released after the gc and a
+// reading right after one gc, as fetch-bench.ts takes it, still counts some of them (`oneGcMB`, kept to
+// show the difference).
 //
 //   node bench/history-memory.ts [runs] [object kB]      # the driver (default 5 runs, 15 kB)
 //   node --expose-gc bench/history-memory.ts --one H|R <object kB>
@@ -33,7 +33,7 @@ function clip(objectBytes: number): MediaBlocks {
   return new MediaBlocks({ codec: "av01.0.08M.08", width: 1280, height: 720, fps: 60, samples }, N, GAP_S);
 }
 
-/** The prototype ring: each track's datagrams as produced, the last WINDOW blocks. */
+/** The ring of fetch-bench.ts (arm B): each track's datagrams as produced, the last WINDOW blocks. */
 class Ring {
   readonly blocks = new Map<string, Datagram[][]>([SOURCE_TRACK, ...RUNGS.map((_, r) => repairTrackName(r + 1))].map((t) => [t, []]));
   first = 0;
@@ -101,7 +101,7 @@ function drive(runs: number, objectKb: number): void {
     const of = rows.filter((r) => r.arm === arm);
     const full = of.map((r) => r.heapPlusArrayBuffersMB.full), win = of.map((r) => r.heapPlusArrayBuffersMB.window);
     const quick = of.map((r) => r.oneGcMB.full);
-    const what = `12x${objectKb} kB ${arm === "H" ? "FetchHistory" : "prototype ring"} heap+arrayBuffers MB, whole process ${spread(full)}, `
+    const what = `12x${objectKb} kB ${arm === "H" ? "FetchHistory" : "ring buffer"} heap+arrayBuffers MB, whole process ${spread(full)}, `
       + `the window ${spread(win)}, payload ${of[0].payloadMB}; above ${MAX_HEAP_MB}: ${full.filter((x) => x > MAX_HEAP_MB).length} of ${full.length} `
       + `(right after one gc: ${spread(quick)}, above ${MAX_HEAP_MB}: ${quick.filter((x) => x > MAX_HEAP_MB).length})`;
     if (arm === "H") console.log(`${median(full) <= MAX_HEAP_MB ? "PASS" : "FAIL"} ${what}; criterion ≤ ${MAX_HEAP_MB}`);
