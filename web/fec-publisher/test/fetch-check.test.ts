@@ -1,6 +1,6 @@
 // subscribe-check --fetch's verdict on an answer: what the subscription got in the range that the
-// answer neither carried nor covered with End of Unknown Range, in both group orders (M2's
-// Location-order reading); and the blocks a FETCH interval holds.
+// answer neither carried nor covered with End of Unknown Range, in both group orders (read in
+// Location order, §11.4.4.2); and the blocks a FETCH interval holds.
 //
 //   node --test test/fetch-check.test.ts
 
@@ -29,7 +29,7 @@ test("missedByFetch ascending: the marker first covers the range up to it; a hel
     str(held.slice(13)));
 });
 
-test("missedByFetch descending: the marker last covers from it up to the oldest served group's last object (M2)", () => {
+test("missedByFetch descending: the marker last covers from it up to the oldest served group's last object", () => {
   // groups newest first, objects ascending within a group, the marker last at Start
   const items = [...group(2), ...group(1).slice(10)].map(obj);
   assert.deepEqual(missedByFetch(received, [...items, marker(1, 0)], true, 1, 2), []);

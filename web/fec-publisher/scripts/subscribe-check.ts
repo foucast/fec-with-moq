@@ -17,11 +17,11 @@
 //
 // --fetch TRACK:G0-G1[:desc] (repeatable) sends a standalone FETCH of groups G0 to G1 of `src` or a rung once
 // --secs have passed, still subscribed (in descending group order with :desc), and waits up to
-// --fetch-secs for each to end. It fails unless
-// each gets FETCH_OK and FIN, every fetched object the subscription also received has the same bytes,
-// and every object the subscription received in the range is fetched or inside an End of Unknown
-// Range (missedByFetch, read in Location order); the blocks of the fetched groups are decoded with the
-// subscription's datagrams alone and with the fetched objects added, and their frames compared with the clip.
+// --fetch-secs for each to end. It fails unless each gets FETCH_OK and FIN, every fetched object the
+// subscription also received has the same bytes, and every object the subscription received in the range
+// is fetched or inside an End of Unknown Range (missedByFetch, read in Location order); the blocks of the
+// fetched groups are decoded with the subscription's datagrams alone and with the fetched objects added,
+// and it fails if a decoded frame differs from the clip.
 //
 // `interval` repeats the datagram loss, the lost blocks and blockDelayMs over the blocks whose slot falls
 // in the FETCH interval alone, from the first FETCH sent to the last one ended. --interval-secs D, for a
@@ -284,7 +284,7 @@ if (trackFetches.length) {
       const l = live.get(`${f.track} ${g}.${o}`);
       if (!l) notLive++; else if (Buffer.compare(l, payload) === 0) same++; else differ++;
     }
-    // what the subscription got in the range, up to FETCH_OK's End Location, that the FETCH neither sent nor marked unknown
+    // What the subscription got in the range, up to FETCH_OK's End Location, that the FETCH neither sent nor marked unknown
     const spec = fetchSpecs[trackFetches.indexOf(f)];
     const end = ok ? [Number(ok.endLocation.group), Number(ok.endLocation.object)] as const : undefined;
     const onTrack = received.filter(([alias]) => aliasTrack.get(alias) === f.track).map(([, g, o]) => [g, o] as const);

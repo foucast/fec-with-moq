@@ -59,7 +59,7 @@ export const FETCH_WINDOW_S = 30;
 
 /**
  * Every media FETCH answer together is paced to this share of the live payload rate of `src` and the rungs
- * (default): the highest that passed the load check against moqx, with the link capped at 1.5 × the live rate.
+ * (default; README, "Where 0.15 comes from").
  */
 export const FETCH_SHARE = 0.15;
 
@@ -399,7 +399,7 @@ export class FecPublisher {
   /**
    * A media FETCH gets FETCH_OK on arrival, End Location and End of Track fixed from the track as it
    * is then (§10.13). It starts at once if nothing is queued and admit's rules allow; otherwise it
-   * waits in a queue of at most fetchLimit, and with the queue full, even once FETCHes the peer has
+   * waits in a queue of at most fetchLimit. If the queue is still full after the FETCHes the peer
    * cancelled are dropped from it, it is refused with EXCESSIVE_LOAD.
    */
   private async onMediaFetch(id: bigint, track: string, start: Location, end: Location, descending: boolean,
@@ -441,7 +441,10 @@ export class FecPublisher {
     else this.admit();
   }
 
-  /** The peer has cancelled FETCH id: 0.7.0 tells no one, but the session no longer has it in flight. */
+  /**
+   * The peer has cancelled FETCH id: @openmoq 0.7.0 raises no event for it, but the session no longer has
+   * it, or holds it as COMPLETED.
+   */
   private cancelled(id: bigint): boolean {
     const s = this.conn.session.getIncomingFetch(id);
     return !s || s.state === FetchState.COMPLETED;
@@ -482,10 +485,8 @@ export class FecPublisher {
   }
 
   /**
-   * The response stream from the snapshot taken when it started: the objects held then, up to FETCH_OK's
-   * End Location, and what had left the window by then in the unknown range, both read at that moment:
-   * a block that leaves later is still in the snapshot, so the marker must not cover it. Every await
-   * but the pacer's runs under the stall timer.
+   * The response stream from the snapshot taken when it started (FetchHistory.snapshot), up to FETCH_OK's
+   * End Location. Every await but the pacer's runs under the stall timer.
    */
   private async serveMediaFetch(f: MediaFetch, snap: Snapshot): Promise<void> {
     const h = this.history!;

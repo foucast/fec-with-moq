@@ -152,7 +152,7 @@ test("rangeFetch: descending, groups newest first and objects ascending, the mar
   const f = media(6, 1, 0, 4, 2);
   assert.deepEqual(objects(f(at(3, 0), at(4, 0))), [[...ids(3, 0, 3), ...ids(4, 0, 3)], "4.0"]);
   assert.deepEqual(objects(f(at(3, 0), at(4, 0), true)), [[...ids(4, 0, 3), ...ids(3, 0, 3)], "4.0"]);
-  // one block per group: after 3.3, the marker at Start also spans 3.0 to 3.2, which were served (M2)
+  // one block per group: after 3.3, the marker at Start also spans 3.0 to 3.2, which were served (§11.4.4.2 read in Location order)
   assert.deepEqual(objects(f(at(1, 1), at(9, 0), true)), [[...ids(5, 0, 3), ...ids(4, 0, 3), ...ids(3, 0, 3), "?1.1"], "5.4"]);
 });
 

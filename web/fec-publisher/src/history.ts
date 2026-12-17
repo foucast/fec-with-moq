@@ -1,8 +1,8 @@
 // What a media FETCH is answered from: each datagram of `src` and the rungs as it was sent, for the
 // last `windowBlocks` blocks whose source is out plus the block being sent, the same span on every
-// track. Each block's k is kept for the whole run: with
-// the rung fractions it gives every track's Locations in any block, so the newest evicted block's
-// last Location and a group's last object come from the schedule, not from what is still held.
+// track. Each block's k is kept for the whole run: with the rung fractions it gives every track's
+// Locations in any block, so the newest evicted block's last Location and a group's last object come
+// from the schedule, not from what is still held.
 
 import { address, repairTrackName, roundHalfEven, rungSlices, type TrackObject } from "fec-decoder/src/schedule.ts";
 import { inRange } from "./fetch.ts";
