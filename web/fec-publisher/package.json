@@ -20,5 +20,8 @@
   "devDependencies": {
     "typescript": "~5.9.3",
     "@types/node": "^24.0.0"
+  },
+  "allowScripts": {
+    "@fails-components/webtransport-transport-http3-quiche@1.6.8": true
   }
 }
