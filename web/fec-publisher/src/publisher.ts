@@ -7,15 +7,18 @@
 // plain track (`video`, for players without FEC) carries the same frames as LOC objects, a subgroup
 // stream per group (GOP). A FETCH for `catalog`, standalone or joining (§10.12), is answered with the
 // catalog object of each group asked for, from the last CATALOG_FETCH_GROUPS groups, and older ones
-// as an unknown range; a FETCH for any other track is refused.
+// as an unknown range. With serveFetch, a FETCH for `src` or a rung is answered from a window of the
+// datagrams sent (FetchHistory): FETCH_OK on arrival, then the response stream once admitted, every
+// answer paced on one shared budget. A FETCH for any other track is refused.
 
-import { MAX_VI64, MessageParam, PublishDoneCode18, RequestError18, SubgroupIdMode, vi64EncodingLength,
+import { FetchState, MAX_VI64, MessageParam, PublishDoneCode18, RequestError18, SubgroupIdMode, vi64EncodingLength,
   type Fetch, type SubscriptionWindow } from "@openmoq/transport";
 import type { MoqtConnection } from "@openmoq/webtransport";
 import { layoutBlock } from "fec-decoder/src/layout.ts";
-import { repairTrackName } from "fec-decoder/src/schedule.ts";
+import { repairTrackName, rungSlices } from "fec-decoder/src/schedule.ts";
 import { connect } from "./connect.ts";
-import { CATALOG_FETCH_GROUPS, catalogFetch, type FetchItem } from "./fetch.ts";
+import { CATALOG_FETCH_GROUPS, catalogFetch, rangeFetch, type FetchItem } from "./fetch.ts";
+import { FetchHistory, fetchWindowBlocks, type Snapshot } from "./history.ts";
 import { admits, describeFilter, filterWindow, Largest, requestedFilter, subscribeOkParams, type Location } from "./filter.ts";
 import type { MediaBlocks } from "./media.ts";
 import { plainObjects, type PlainObject } from "./plain.ts";
@@ -45,6 +48,61 @@ export { CATALOG_FETCH_GROUPS };
 /** The catalog objects' Publisher Priority in a FETCH response: the Default Publisher Priority (§12.4). */
 const CATALOG_PRIORITY = 128;
 
+/** A media FETCH object's Publisher Priority: the live datagrams'. */
+const MEDIA_PRIORITY = 128;
+
+/** A media FETCH whose acceptFetch, openFetchStream, write or closeFetchStream takes longer than this is reset. */
+export const FETCH_STALL_S = 10;
+
+/** The media FETCH window, in seconds of blocks (default). */
+export const FETCH_WINDOW_S = 30;
+
+/**
+ * Every media FETCH answer together is paced to this share of the live payload rate of `src` and the rungs
+ * (default; README, "Where 0.15 comes from").
+ */
+export const FETCH_SHARE = 0.15;
+
+/** A block's payload on `src` and every rung, in bytes: its k source symbols and the rungs' repair, one datagram each. */
+function blockPayloadBytes(media: MediaBlocks, rungs: number[], b: number): number {
+  const k = layoutBlock(media.objects(b, 0).map((o) => o.length)).k;
+  return (k + (rungs.length ? rungSlices(k, rungs).at(-1)!.stop : 0)) * maxPayload(media.n);
+}
+
+/** The payload bit rate of `src` and every rung, in kbit/s: every block of one loop of the clip, over the loop's duration. */
+export function livePayloadKbps(media: MediaBlocks, rungs: number[]): number {
+  let bytes = 0;
+  for (let b = 0; b < media.blocks.length; b++) bytes += blockPayloadBytes(media, rungs, b);
+  return bytes * 8 / (media.blocks.length * media.gapS) / 1000;
+}
+
+/** Rejects if `p` hasn't settled within FETCH_STALL_S. */
+function unstalled<T>(p: Promise<T>): Promise<T> {
+  let t: NodeJS.Timeout | undefined;
+  const stall = new Promise<never>((_, reject) => {
+    t = setTimeout(() => reject(new Error(`no progress in ${FETCH_STALL_S} s`)), FETCH_STALL_S * 1000);
+  });
+  return Promise.race([p, stall]).finally(() => clearTimeout(t));
+}
+
+/** One budget for every media FETCH answer together: each object waits for its turn at the rate (to the ms). */
+class Pacer {
+  private next = 0;
+  private readonly bytesPerMs: number;
+  private readonly now: () => number;
+
+  constructor(kbps: number, now: () => number) {
+    this.bytesPerMs = kbps / 8;
+    this.now = now;
+  }
+
+  wait(bytes: number): Promise<void> | void {
+    const now = this.now(), at = Math.max(now, this.next);
+    this.next = at + bytes / this.bytesPerMs;
+    if (at - now >= 1) return new Promise((r) => setTimeout(r, at - now));
+  }
+}
+
 export interface PublisherOptions {
   url: string;
   certHash?: string;
@@ -67,6 +125,16 @@ export interface PublisherOptions {
   lateMs?: number;
   /** stop() waits at most this long for what is being sent, then resets the plain streams (default STOP_WAIT_MS). */
   stopWaitMs?: number;
+  /** Answer FETCH for `src` and the rungs (default off: NOT_SUPPORTED, and no history kept). */
+  serveFetch?: boolean;
+  /** The window a media FETCH is answered from, in seconds of blocks (default FETCH_WINDOW_S). */
+  fetchWindowS?: number;
+  /** The pace of every media FETCH answer together, in kbit/s; overrides fetchShare. */
+  fetchKbps?: number;
+  /** The pace of every media FETCH answer together, as a share of livePayloadKbps (default FETCH_SHARE). */
+  fetchShare?: number;
+  /** The FETCH pacer's clock, in ms (default performance.now; a test hands in one it can mock). */
+  clock?: () => number;
   log?: (line: string) => void;
   /** The session ended without stop(), or the block loop threw: the publisher can't go on. */
   onFatal?: (why: string) => void;
@@ -81,6 +149,13 @@ interface Sub {
 }
 
 export interface TrackCounters { sent: number; dropped: number; failed: number }
+
+/** A media FETCH from its arrival on: the range it serves, End being FETCH_OK's End Location. */
+interface MediaFetch {
+  id: bigint; track: string; what: string; start: Location; end: Location; descending: boolean;
+  /** FETCH_OK is out: it may start serving. */
+  accepted: boolean;
+}
 
 interface FailLog { at: number; since: number }
 
@@ -102,6 +177,26 @@ export class FecPublisher {
   readonly blocksStarted = { all: 0, late: 0, maxLateMs: 0 };
   /** FETCHes answered, refused with REQUEST_ERROR, reset after a failed write, and cancelled by the peer mid-response. */
   readonly fetches = { served: 0, refused: 0, failed: 0, cancelled: 0 };
+  /**
+   * Media FETCHes: answered, refused, reset, cancelled by the peer, that waited for admission, objects
+   * sent, and answers that reported an unknown range.
+   */
+  readonly mediaFetches = { served: 0, refused: 0, failed: 0, cancelled: 0, queued: 0, objects: 0, beyondWindow: 0 };
+  /** What a media FETCH is answered from; none without serveFetch. */
+  private readonly history?: FetchHistory;
+  /** Media FETCHes waiting for admission, in arrival order. */
+  private readonly fetchQueue: MediaFetch[] = [];
+  /** Each media FETCH being served, and its snapshot's payload bytes. */
+  private readonly serving = new Map<bigint, number>();
+  /** Each media FETCH's track, from arrival to its end. */
+  private readonly fetchTracks = new Map<bigint, string>();
+  /** Media FETCHes served at once, and queued at most. */
+  private readonly fetchLimit: number;
+  private readonly pacer: Pacer;
+  /** The pace of every media FETCH answer together, in kbit/s: fetchKbps, or fetchShare of livePayloadKbps. */
+  readonly fetchKbps: number;
+  /** The block loop sent all `blocks` blocks and every repair queue has settled: the tracks have ended. */
+  private ended = false;
   private readonly failLog = new Map<string, FailLog>();
   private nextAlias = 1n;
   /** The last block whose source has started. */
@@ -125,6 +220,13 @@ export class FecPublisher {
       this.largest.set(t, new Largest());
       this.counters.set(t, { sent: 0, dropped: 0, failed: 0 });
     }
+    if (o.serveFetch) {
+      this.history = new FetchHistory(fetchWindowBlocks(o.fetchWindowS ?? FETCH_WINDOW_S, o.media.gapS), o.rungs,
+        o.media.blocksPerGroup);
+    }
+    this.fetchLimit = 1 + o.rungs.length;
+    this.fetchKbps = o.fetchKbps ?? (o.fetchShare ?? FETCH_SHARE) * livePayloadKbps(o.media, o.rungs);
+    this.pacer = new Pacer(this.fetchKbps, o.clock ?? (() => performance.now()));
   }
 
   async start(): Promise<void> {
@@ -148,6 +250,10 @@ export class FecPublisher {
     conn.onSubscribe = (id, _ns, name, params) => void this.onSubscribe(id, new TextDecoder().decode(name), params);
     conn.onSubscribeClosed = (id) => this.onSubscribeClosed(id);
     conn.onFetch = (id, f) => void this.onFetch(id, f);
+    conn.setFetchLargestLocationProvider((id) => {
+      const track = this.fetchTracks.get(id);
+      return track ? this.largest.get(track)!.value ?? null : null;
+    });
     conn.onError = (e) => { if (!this.stopped) this.log(`connection error: ${e.message}`); };
     conn.onClose = (code, reason) => { if (!this.stopped) this.fatal(`SESSION-DEAD connection closed: ${code} ${reason ?? ""}`); };
   }
@@ -156,6 +262,7 @@ export class FecPublisher {
   async serve(): Promise<void> {
     await this.conn.publishNamespace([new TextEncoder().encode(this.o.namespace)]);
     this.log(`ANNOUNCED ${this.o.namespace}`);
+    if (this.history) this.logFetchWindow();
     this.timers.push(setInterval(() => void this.sendCatalog(), (this.o.catalogIntervalS ?? 2) * 1000));
     this.done = this.runBlocks();
     this.done.catch((e: unknown) => this.fatal(`block loop: ${(e as Error).stack ?? e}`));
@@ -241,9 +348,9 @@ export class FecPublisher {
   }
 
   /**
-   * A FETCH (§10.12): `catalog`'s, standalone or joining, is served; another track of ours is
-   * refused with NOT_SUPPORTED, a name we don't publish with DOES_NOT_EXIST, and a Joining FETCH
-   * whose subscription has closed with INVALID_JOINING_REQUEST_ID.
+   * A FETCH (§10.12): `catalog`'s, standalone or joining, is served, and with serveFetch `src`'s and
+   * the rungs'; another track of ours is refused with NOT_SUPPORTED, a name we don't publish with
+   * DOES_NOT_EXIST, and a Joining FETCH whose subscription has closed with INVALID_JOINING_REQUEST_ID.
    */
   private async onFetch(id: bigint, f: Fetch): Promise<void> {
     const q = f.fetch;
@@ -260,26 +367,176 @@ export class FecPublisher {
         return this.refuseFetch(id, RequestError18.INVALID_JOINING_REQUEST_ID, `no subscription ${q.joiningRequestId}`);
       }
     }
-    if (track !== CATALOG_TRACK) return this.refuseFetch(id, RequestError18.NOT_SUPPORTED, `FETCH served for catalog only, not ${track}`);
+    const media = track !== CATALOG_TRACK && track !== this.o.plain && this.history !== undefined;
+    if (track !== CATALOG_TRACK && !media) {
+      return this.refuseFetch(id, RequestError18.NOT_SUPPORTED,
+        this.history ? `FETCH served for catalog, src and the rungs only, not ${track}` : `FETCH served for catalog only, not ${track}`);
+    }
+    const counters = media ? this.mediaFetches : this.fetches;
     let range: { startLocation: Location; endLocation: Location };
     try {
       range = q.fetchType === 0x1 ? q : this.conn.resolveJoiningFetch(id);
     } catch (e) {
-      return this.refuseFetch(id, RequestError18.INVALID_RANGE, (e as Error).message);
+      return this.refuseFetch(id, RequestError18.INVALID_RANGE, (e as Error).message, counters);
     }
     // §10.2.8: GROUP_ORDER 0x2 is Descending; any other value, or none, Ascending.
     const descending = f.parameters.get(MessageParam.GROUP_ORDER)?.[0] === 2n;
+    const { group: sg, object: so } = range.startLocation, { group: eg, object: eo } = range.endLocation;
+    const what = `${q.fetchType === 0x1 ? "standalone" : "joining"} ${sg}.${so}..${eg}.${eo}`;
+    if (media) return this.onMediaFetch(id, track, range.startLocation, range.endLocation, descending, what);
     const a = catalogFetch(range.startLocation, range.endLocation, this.largest.get(CATALOG_TRACK)!.value?.group,
       CATALOG_FETCH_GROUPS, descending);
     if ("invalid" in a) return this.refuseFetch(id, RequestError18.INVALID_RANGE, a.invalid);
-    const { group: sg, object: so } = range.startLocation, { group: eg, object: eo } = range.endLocation;
-    await this.serveCatalogFetch(id, `${q.fetchType === 0x1 ? "standalone" : "joining"} ${sg}.${so}..${eg}.${eo}`, a);
+    await this.serveCatalogFetch(id, what, a);
   }
 
-  private async refuseFetch(id: bigint, code: bigint, why: string): Promise<void> {
-    this.fetches.refused++;
+  private async refuseFetch(id: bigint, code: bigint, why: string, counters: { refused: number } = this.fetches): Promise<void> {
+    counters.refused++;
     this.log(`FETCH ${id} refused: ${why}`);
     await this.conn.rejectFetch(id, code, why).catch((e) => this.log(`rejectFetch ${id}: ${(e as Error).message}`));
+  }
+
+  /**
+   * A media FETCH gets FETCH_OK on arrival, End Location and End of Track fixed from the track as it
+   * is then (§10.13). It starts at once if nothing is queued and admit's rules allow; otherwise it
+   * waits in a queue of at most fetchLimit. If the queue is still full after the FETCHes the peer
+   * cancelled are dropped from it, it is refused with EXCESSIVE_LOAD.
+   */
+  private async onMediaFetch(id: bigint, track: string, start: Location, end: Location, descending: boolean,
+    what: string): Promise<void> {
+    const h = this.history!;
+    const largest = this.largest.get(track)!.value;
+    const a = rangeFetch([], h.evictedThrough(track), (g) => h.groupLast(track, g)!, largest, start, end, descending);
+    if ("invalid" in a) return this.refuseFetch(id, RequestError18.INVALID_RANGE, a.invalid, this.mediaFetches);
+    const f: MediaFetch = { id, track, what, start, end: a.endLocation, descending, accepted: false };
+    const snap = this.fetchQueue.length === 0 ? this.admissible(f) : undefined;
+    if (!snap) {
+      if (this.fetchQueue.length >= this.fetchLimit) this.dropCancelled();
+      if (this.fetchQueue.length >= this.fetchLimit) {
+        return this.refuseFetch(id, RequestError18.EXCESSIVE_LOAD, `${this.fetchQueue.length} FETCHes already waiting`,
+          this.mediaFetches);
+      }
+      this.fetchQueue.push(f);
+      this.mediaFetches.queued++;
+      this.log(`FETCH ${id} ${track} ${what} queued behind ${this.serving.size} being served`);
+    } else {
+      this.serving.set(id, snap.bytes);
+    }
+    this.fetchTracks.set(id, track);
+    const final = this.ended && a.endLocation.group === largest!.group && a.endLocation.object === largest!.object + 1n;
+    try {
+      await unstalled(this.conn.acceptFetch(id, { endOfTrack: final ? 1 : 0, endLocation: a.endLocation }));
+    } catch (e) {
+      const waiting = this.fetchQueue.indexOf(f);
+      if (waiting >= 0) this.fetchQueue.splice(waiting, 1);
+      this.serving.delete(id);
+      this.fetchTracks.delete(id);
+      // A queued FETCH no longer in the queue was dropped as cancelled while its FETCH_OK was being written, and counted then.
+      if (snap || waiting >= 0) await this.mediaFetchFailed(f, e as Error);
+      this.admit();
+      return;
+    }
+    f.accepted = true;
+    if (snap) await this.serveMediaFetch(f, snap);
+    else this.admit();
+  }
+
+  /**
+   * The peer has cancelled FETCH id: @openmoq 0.7.0 raises no event for it, but the session no longer has
+   * it, or holds it as COMPLETED.
+   */
+  private cancelled(id: bigint): boolean {
+    const s = this.conn.session.getIncomingFetch(id);
+    return !s || s.state === FetchState.COMPLETED;
+  }
+
+  private dropCancelled(): void {
+    for (const f of [...this.fetchQueue]) {
+      if (!this.cancelled(f.id)) continue;
+      this.fetchQueue.splice(this.fetchQueue.indexOf(f), 1);
+      this.fetchTracks.delete(f.id);
+      this.mediaFetches.cancelled++;
+      this.log(`FETCH ${f.id} ${f.track} ${f.what} cancelled by the peer while queued`);
+    }
+  }
+
+  /**
+   * The snapshot FETCH f starts from, if it may start now: fewer than fetchLimit are being served, and
+   * the in-flight snapshots plus its own hold at most the window plus its largest block.
+   */
+  private admissible(f: MediaFetch): Snapshot | undefined {
+    if (this.serving.size >= this.fetchLimit) return;
+    const h = this.history!;
+    const snap = h.snapshot(f.track, f.start, f.end);
+    const { window, largestBlock } = h.heldBytes();
+    if ([...this.serving.values()].reduce((n, b) => n + b, snap.bytes) <= window + largestBlock) return snap;
+  }
+
+  /** Start the queued media FETCHes, in order, while admissible. */
+  private admit(): void {
+    for (let f = this.fetchQueue[0]; f; f = this.fetchQueue[0]) {
+      if (this.cancelled(f.id)) { this.dropCancelled(); continue; }
+      const snap = f.accepted ? this.admissible(f) : undefined;
+      if (!snap) return;
+      this.fetchQueue.shift();
+      this.serving.set(f.id, snap.bytes);
+      void this.serveMediaFetch(f, snap);
+    }
+  }
+
+  /**
+   * The response stream from the snapshot taken when it started (FetchHistory.snapshot), up to FETCH_OK's
+   * End Location. Every await but the pacer's runs under the stall timer.
+   */
+  private async serveMediaFetch(f: MediaFetch, snap: Snapshot): Promise<void> {
+    const h = this.history!;
+    const a = rangeFetch(snap.objects, snap.evictedThrough, (g) => h.groupLast(f.track, g)!,
+      this.largest.get(f.track)!.value, f.start, f.end, f.descending);
+    try {
+      if ("invalid" in a) throw new Error(a.invalid);
+      const stream = await unstalled(this.conn.openFetchStream(f.id));
+      for (const it of a.items) {
+        if (it.unknown) {
+          await unstalled(this.conn.sendFetchEndOfRange(stream, false, it.group, it.object));
+          continue;
+        }
+        await this.pacer.wait(it.payload.length);
+        await unstalled(this.conn.sendFetchObject(stream, { groupId: it.group, subgroupId: 0n, objectId: it.object,
+          publisherPriority: MEDIA_PRIORITY, payload: it.payload }));
+      }
+      await unstalled(this.conn.closeFetchStream(stream));
+      const served = a.items.filter((it) => !it.unknown).length;
+      const lost = a.items.find((it) => it.unknown);
+      this.mediaFetches.served++;
+      this.mediaFetches.objects += served;
+      if (lost) this.mediaFetches.beyondWindow++;
+      this.log(`FETCH ${f.id} ${f.track} ${f.what} served ${served}${lost ? ` +unknown to ${lost.group}.${lost.object}` : ""} `
+        + `end ${f.end.group}.${f.end.object}`);
+    } catch (e) {
+      await this.mediaFetchFailed(f, e as Error);
+    } finally {
+      this.serving.delete(f.id);
+      this.fetchTracks.delete(f.id);
+      this.admit();
+    }
+  }
+
+  private async mediaFetchFailed(f: MediaFetch, e: Error): Promise<void> {
+    const status = await this.conn.abortIncomingFetch(f.id).then((r) => r.status, () => "already-terminal");
+    const ours = status === "aborted";
+    if (ours) this.mediaFetches.failed++; else this.mediaFetches.cancelled++;
+    this.log(`FETCH ${f.id} ${f.track} ${f.what} ${ours ? "failed, reset" : "cancelled by the peer"}: ${e.message}`);
+  }
+
+  private logFetchWindow(): void {
+    const { media, rungs } = this.o, s = this.o.fetchWindowS ?? FETCH_WINDOW_S;
+    const blocks = fetchWindowBlocks(s, media.gapS);
+    const pace = this.o.fetchKbps !== undefined ? `${this.fetchKbps} kbit/s, set by --fetch-kbps`
+      : `${this.fetchKbps.toFixed(0)} kbit/s, ${this.o.fetchShare ?? FETCH_SHARE} × the ${livePayloadKbps(media, rungs).toFixed(0)} `
+        + "kbit/s live payload rate of src and the rungs";
+    this.log(`FETCH serving on for src and the rungs: window ${s} s = ${blocks} blocks of every track, about `
+      + `${(blocks * blockPayloadBytes(media, rungs, 0) / 1e6).toFixed(1)} MB of payload at block 0's size, up to twice that with the answers in flight; `
+      + `paced to ${pace}, all answers together`);
   }
 
   /**
@@ -292,7 +549,7 @@ export class FecPublisher {
       await this.conn.acceptFetch(id, { endOfTrack: 0, endLocation: a.endLocation });
       const stream = await this.conn.openFetchStream(id);
       for (const it of a.items) {
-        if (it.unknown) await this.conn.sendFetchEndOfRange(stream, false, it.group, 0n);
+        if (it.unknown) await this.conn.sendFetchEndOfRange(stream, false, it.group, it.object);
         else await this.conn.sendFetchObject(stream, { groupId: it.group, subgroupId: 0n, objectId: 0n,
           publisherPriority: CATALOG_PRIORITY, payload: this.o.catalog });
       }
@@ -354,6 +611,7 @@ export class FecPublisher {
     const n = this.counters.get(d.track)!;
     // A dropped datagram stands for loss on the wire: the track has still sent it.
     this.largest.get(d.track)!.note(d.group, d.object);
+    this.history?.add(d.track, b, d);
     if (this.o.drop?.(d)) { n.dropped++; return; }
     // A copy: a subscription can close while a datagram is being written.
     for (const s of [...this.subs.get(d.track)!]) {
@@ -384,6 +642,7 @@ export class FecPublisher {
     const tStart = performance.now();
     const t0Us = Math.trunc(Date.now() * 1000);
     const lateMs = this.o.lateMs ?? LATE_MS;
+    let sent = 0;
     for (let b = 0; !this.stopped && (this.o.blocks === undefined || b < this.o.blocks); b++) {
       const slot = tStart + b * gapMs;
       await until(slot);
@@ -402,8 +661,10 @@ export class FecPublisher {
         this.plainQueue = this.plainQueue.then(() => this.sendPlain(objs));
       }
       await this.sendBlock(b, media.objects(b, t0Us), rungs, gapMs);
+      sent++;
     }
     await Promise.all(this.repairQueues.values());
+    if (sent === this.o.blocks && !this.stopped) this.ended = true;
   }
 
   /**
@@ -464,6 +725,7 @@ export class FecPublisher {
     const repair = new Map<string, Datagram[]>();
     const t0 = performance.now();
     this.sourceBlock = b;
+    this.history?.begin(b, k);
     let j = 0;
     for (const d of blockDatagrams(b, objects, rungs, media.blocksPerGroup)) {
       if (d.track === SOURCE_TRACK) {
@@ -475,6 +737,7 @@ export class FecPublisher {
         repair.get(d.track)!.push(d);
       }
     }
+    this.history?.sourceOut(b);
     for (const [track, list] of repair) {
       const key = paceRepair ? track : "repair";
       const prev = this.repairQueues.get(key) ?? Promise.resolve();
@@ -499,7 +762,13 @@ export class FecPublisher {
       const c = this.counters.get(t)!;
       return `${t} sent ${c.sent} dropped ${c.dropped} failed ${c.failed} subs ${this.subs.get(t)!.length}`;
     }).join("; ") + `; fetch served ${this.fetches.served} refused ${this.fetches.refused} failed ${this.fetches.failed} `
-      + `cancelled ${this.fetches.cancelled}`;
+      + `cancelled ${this.fetches.cancelled}` + (this.history ? `; ${this.mediaSummary()}` : "");
+  }
+
+  private mediaSummary(): string {
+    const m = this.mediaFetches;
+    return `media fetch served ${m.served} refused ${m.refused} failed ${m.failed} cancelled ${m.cancelled} `
+      + `queued ${m.queued} objects ${m.objects} beyond-window ${m.beyondWindow}`;
   }
 
   /** The session's QUIC datagram counters: what "sent" above handed to QUIC that never left or was lost. */

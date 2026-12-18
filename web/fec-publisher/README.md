@@ -8,8 +8,8 @@ publishes a clip for a FEC player and for a player without FEC:
 |---|---|---|
 | `catalog` | `catalogJson` of `web/fec-decoder` (MSF draft-02: `video`, `src`, `rep1..N`) | a subgroup stream per group, a new group every 2 s and at each SUBSCRIBE; FETCH, standalone or joining: the catalog object of each group asked for, from the last 16 |
 | `video` | the clip's frames as LOC objects, for a player without FEC (`plainObjects`) | a subgroup stream per group (GOP) |
-| `src` | one plain repair-format object per source symbol (`sourceObjects`) | OBJECT_DATAGRAM |
-| `rep1..N` | each rung's slice of the global repair symbols (`encode`, `repairObjects`) | OBJECT_DATAGRAM, after the block's source |
+| `src` | one plain repair-format object per source symbol (`sourceObjects`) | OBJECT_DATAGRAM; FETCH with `--serve-fetch` (off by default): the last 30 s of what was sent |
+| `rep1..N` | each rung's slice of the global repair symbols (`encode`, `repairObjects`) | OBJECT_DATAGRAM, after the block's source; FETCH as `src` |
 
 The source objects are the clip's frames as `props_len:u16 | LOC properties | payload`, the LOC
 timestamp in the draft-18 encoding, a block of `--objects` frames every `--gap` seconds, frame i of
@@ -67,8 +67,10 @@ How it sends:
   from its first block, never a block's repair with too little of its source; a rung accepted between
   a block's source and its repair skips that block's repair. A catalog SUBSCRIBE gets a new catalog group,
   after the Largest Object. Objects sent while SUBSCRIBE_OK is being written are not sent to the new
-  subscription. An AbsoluteRange's end stops the objects, but no PUBLISH_DONE follows it, and a
-  REQUEST_UPDATE doesn't change the window.
+  subscription. An AbsoluteRange's end stops the objects, but no PUBLISH_DONE follows it. A
+  REQUEST_UPDATE on a subscription ends it: the publisher installs no Largest Location provider for
+  subscriptions, so @openmoq 0.7.0 answers REQUEST_ERROR and ends the subscription with PUBLISH_DONE
+  UPDATE_FAILED (from the @openmoq 0.7.0 source; not exercised by a test or a run).
 - **The plain track's streams.** Block b's `video` objects go out at the block's slot, on a queue of
   their own so a slow stream doesn't hold up the datagrams. Each subscriber gets a subgroup stream per
   group, opened at the group's first object with FIRST_OBJECT and ended with FIN after its last, the
@@ -109,11 +111,83 @@ How it sends:
     a standalone FETCH, which reaches the publisher the same way.
   - **The counters.** The STATS and DONE lines count the FETCHes: `fetch served N refused N failed N
     cancelled N`, cancelled being a FETCH the peer ended before the response did (Playa cancels its
-    FETCH when the subscription's newer group arrives first).
+    FETCH when the subscription's newer group arrives first). These are the catalog's, and the
+    refusals of any other track; with `--serve-fetch`, FETCHes for `src` and the rungs have their own.
+- **FETCH for `src` and the rungs** (`--serve-fetch`, off by default; `video` is always refused with
+  NOT_SUPPORTED, and without the flag so are `src` and the rungs):
+  - **Off by default: no Datagram flag.** A live `src` or rung object is a datagram; draft 18 §11.4.4.1
+    marks its fetched copy with the Datagram flag (0x40), which @openmoq 0.7.0 cannot set (its encoder
+    always writes a Subgroup ID). A relay that holds the live datagram and receives the fetched copy
+    without the flag sees two Forwarding Preferences for one object, a Malformed Track (§9.1), and
+    must end its downstream subscriptions. Turn it on only where that cannot happen (a relay without a
+    cache, `MOQX_CACHE=false`, or a direct test), until the flag can be set.
+  - **Known issue: the End of Unknown Range through moqx.** @openmoq/transport 0.7.0 writes draft 18's
+    End of Range marker with an extra Object Payload Length byte (0), which moqx does not expect, so
+    moqx closes the publisher's session and every live track with it. A FETCH for `src` or a rung that
+    reaches back past `--fetch-window` carries that marker. A catalog FETCH for groups older than the
+    last 16 writes the same marker, so it likely closes the session too when moqx sends it on
+    (`MOQX_CACHE=false`), even without `--serve-fetch` (from the @openmoq 0.7.0 source; not exercised by
+    a test or a run). Fixed upstream in openmoq/moq-playa
+    [969cdff](https://github.com/openmoq/moq-playa/commit/969cdff851976e8baa0dfff8f47da8c09afb4db5),
+    not yet released; bump @openmoq/transport and @openmoq/webtransport when it is.
+  - **What is answered.** Every datagram of `src` and the rungs is kept as sent (one dropped by
+    `--drop-src` included), every rung whether or not anyone subscribed to it, for the last
+    `--fetch-window` seconds of blocks whose source is out, plus the block being sent. A FETCH,
+    standalone or joining, gets the objects in its range with their group, object and payload as sent,
+    Subgroup ID 0 and priority 128. What it asks for before the window is one End of Unknown Range,
+    first in ascending order (at the last Location asked for, or the window's floor) and last in
+    descending order. A Joining FETCH ends at the Largest Location its subscription's SUBSCRIBE_OK
+    carried; a datagram subscription starts at the next block, so the rest of the block it joined in
+    comes from neither.
+  - **The descending marker** sits at Start, or at the next group's start when Start is past the
+    track's last object in its group, so the unknown range is covered read in Location order. Read so,
+    it also claims the oldest served group's objects below its last one (§11.4.4.2 says "between the
+    last serialized Object ... and this Location"); read in delivery order it would instead leave that
+    group's objects after Start uncovered. The catalog, one object per group, is exact either way.
+  - **FETCH_OK on arrival.** A FETCH is checked when it arrives (track, joining range, INVALID_RANGE,
+    room in the queue) and gets FETCH_OK at once, with the End Location and End of Track of the track as
+    it is then; only its response stream may wait. A REQUEST_UPDATE on it gets REQUEST_UPDATE_OK with
+    the track's current Largest Location (from the @openmoq 0.7.0 source; not exercised by a run, and
+    the tests check only the provider the publisher installs). End of Track is 1 only once a run given a
+    block count has sent every block and its repair, and the range runs to the end; a CLI run never has
+    a block count (`--secs` and Ctrl-C end it with `stop()`), so it never sends End of Track 1.
+  - **Admission.** At most 1 + rungs answers are written at once, and only while what they hold (the
+    objects each took when it started) is at most the window plus its largest block, so the answers
+    in flight never hold more than that beyond the window. Further FETCHes wait, in arrival order, in
+    a queue of 1 + rungs, then answer from the window as it is when they start: what left it meanwhile
+    is in the unknown range, and nothing past FETCH_OK's End Location is sent. A FETCH arriving with
+    the queue full (after dropping any the peer cancelled) is refused with EXCESSIVE_LOAD, which 0.7.0
+    sends with Retry Interval 0, "should not be retried" (§10.6.2): a last resort. Memory: the window
+    is up to 295 kB of payload per block (256 datagrams of 1152 B), 44 MB at 30 s and a 0.2 s gap, and
+    the answers in flight at most as much again; the startup log states the estimate at block 0's size.
+    `npm run bench` measures an answer's CPU and event-loop delay from the window against regenerating
+    the blocks, and `node bench/history-memory.ts` the window's memory.
+  - **Pacing.** All the answers together are paced, next to the live datagrams, to `--fetch-share`
+    (0.15) × the live payload rate of `src` and every rung, or to `--fetch-kbps` when it is given. The
+    publisher works that rate out at startup from the clip, not by measuring: the payload of every block
+    of one loop, source and repair datagrams, over the loop's duration, each datagram counted at its
+    full payload size, as in the window estimate. The startup log states the resulting kbit/s and
+    whether it came from the share or from `--fetch-kbps`. With the default rungs, the 360p clip above
+    gives 1181 kbit/s, so 177 kbit/s, and the 1080p clip (`--gop-frames 120`) 6735 kbit/s, so
+    1010 kbit/s.
+  - **Where 0.15 comes from.** The load check against moqx `68fb30e` below capped the relay's link at
+    1.5 × the live rate: 0.15 × passed (197 kbit/s for the 360p clip, 0.15 × the 1313 kbit/s that
+    stream measured on the wire with its packet overhead, so the payload rule above gives a little
+    less), 0.3 × and 0.45 × did not. The share assumes the path carries at least 1.5 × the live rate;
+    a tighter link needs a lower share. 1080p hasn't been checked.
+  - **How long an answer takes.** At 0.15 × the live rate, one block of every track takes about
+    `--gap` / 0.15 (1.3 s at 0.2 s), and the full window of every track about 6.7 × `--fetch-window`
+    (200 s at 30 s). A FETCH of one track takes its share of that.
+  - **Stalls.** An answer whose FETCH_OK, stream opening, write or FIN makes no progress for 10 s is
+    reset; waiting for the pacer or in the queue doesn't count, and there is no overall deadline.
+  - **The counters.** `media fetch served N refused N failed N cancelled N queued N objects N
+    beyond-window N`: queued are those that waited, objects those sent, beyond-window the answers with
+    an unknown range.
 
 **Not here (yet):**
 
-- FETCH for `video`, `src` and the rungs: refused with NOT_SUPPORTED;
+- FETCH for `video`: refused with NOT_SUPPORTED (and for `src` and the rungs without `--serve-fetch`);
+- the Datagram flag on a fetched `src` or rung object (see above);
 - END_OF_GROUP datagrams (`--repair-eog`);
 - the "repair after the source left the send buffer" policy: repair is only queued after its block's
   source, in one datagram queue;
@@ -156,6 +230,10 @@ How it sends:
 | `--pace-repair` | 0.4 | fraction of the block period each rung's repair is spread over, after the source |
 | `--catalog-interval` | 2 | seconds between catalog groups |
 | `--plain-track` | video | the plain track's name in the catalog; `''` for no plain track |
+| `--serve-fetch` / `--no-serve-fetch` | off | answer FETCH for `src` and the rungs (the catalog's is always answered) |
+| `--fetch-window` | 30 | seconds of blocks a FETCH for `src` and the rungs is answered from, rounded half to even to whole blocks, at least one |
+| `--fetch-share` | 0.15 | the pace of all FETCH answers for `src` and the rungs together, as a share of the live payload rate of `src` and every rung; over 0 and at most 1 |
+| `--fetch-kbps` | | the same pace in kbit/s; when given, it overrides `--fetch-share` |
 | `--secs` | | stop after this many seconds (default: run until Ctrl-C) |
 
 ## Files
@@ -166,13 +244,15 @@ How it sends:
 | `src/media.ts` | blocks of frames (`cutBlocks`), LOC objects and their timestamps |
 | `src/plain.ts` | one block's `video` objects: address, LOC property, frame |
 | `src/producer.ts` | one block's `src` and `rep<r>` datagrams, source before encoding; the startup limit checks; simulated loss on `src` |
-| `src/publisher.ts` | announce, answer SUBSCRIBE and the catalog's FETCH, send the catalog and the blocks |
-| `src/fetch.ts` | a catalog FETCH's range against the groups held: the objects, the unknown range, FETCH_OK's End Location |
+| `src/publisher.ts` | announce, answer SUBSCRIBE and FETCH (the catalog's; `src`'s and the rungs' with admission, pacing and the stall timeout), send the catalog and the blocks |
+| `src/fetch.ts` | a FETCH's range against the objects a track holds: the objects, the unknown range, FETCH_OK's End Location |
+| `src/history.ts` | the window of `src` and rung datagrams a FETCH is answered from, and each block's k for the scheduled Locations |
 | `src/filter.ts` | a SUBSCRIBE's filter, its window from the Largest Object, SUBSCRIBE_OK's LARGEST_OBJECT |
 | `src/collector.ts` | the other end, for checks: datagrams back into blocks, decoded with `web/fec-decoder` |
+| `src/fetch-check.ts` | `subscribe-check --fetch`'s verdict: what the subscription got that a FETCH answer neither carried nor covered with an unknown range; the blocks of the FETCH interval |
 | `src/connect.ts` | the draft-18 `MoqtConnection` over the FAILS WebTransport client, pinned to the relay's certificate hash; the session's datagram ceiling and QUIC datagram counters |
 | `src/cli.ts`, `src/options.ts` | the publisher's command line and its options and defaults |
-| `scripts/subscribe-check.ts` | a Node subscriber through the relay: counts objects per track, compares each block's datagrams with what was sent, rebuilds each block and compares its frames with the clip |
+| `scripts/subscribe-check.ts` | a Node subscriber through the relay: counts objects per track, compares each block's datagrams with what was sent, rebuilds each block and compares its frames with the clip; FETCHes `src` and rung ranges and checks them against the subscription |
 | `scripts/player-check.mjs` | the Playa FEC test page (moq-playa `fec-with-moq-v2`), headless in the system Chrome |
 
 ## Tests
@@ -241,10 +321,95 @@ with INVALID_RANGE). Started while another subscriber holds the catalog, through
 `MOQX_CACHE=false` and a long `--catalog-interval`, only the publisher's answer to that FETCH can bring
 the catalog within the check's 10 s.
 
+`--fetch TRACK:G0-G1[:desc]` (repeatable) sends a standalone FETCH of groups G0 to G1 of `src` or a rung
+once `--secs` have passed, while still subscribed (`:desc` asks for descending group order), and waits up to `--fetch-secs` (30) for each to end. It
+fails unless each gets FETCH_OK and FIN, every fetched object the subscription also received has the
+same bytes, and every object the subscription received in the range was fetched or lies inside an End
+of Unknown Range, read in Location order as the publisher writes it: an ascending marker covers the
+range up to it, a descending one from it up to the oldest served group's last object. The output's `fetch` lists each answer (`objects`, `unknown`, `sameBytes`, `differ`,
+`notInSubscription`, `missed`, the time it took) and decodes the fetched groups' blocks with the
+subscription's datagrams alone and with the fetched objects added (`lostLive`, `repairedByFetch`,
+`lostWithFetch`), their frames compared with the clip. `blockDelayMs` is the median, p95 and maximum
+delay of a decoded block, from its slot (its first frame's LOC timestamp) to the arrival of its k-th
+datagram; both ends read the same clock only on one machine. With `--fetch`, `interval` gives the
+datagram loss, the lost blocks and `blockDelayMs` again over the blocks whose slot falls between the
+first FETCH sent and the last one ended (`interval.blocks`, first and last block); `--interval-secs D`,
+for a run without `--fetch`, stays subscribed D seconds after `--secs` and measures that stretch.
+
 ```sh
 node scripts/subscribe-check.ts --url https://127.0.0.1:4473/moq-relay --hash $HASH --ns NS --media $RUN/clip.mp4 \
-  --take 3 --secs 10 [--expect-all | --expect-recovered 1] [--catalog-fetch]
+  --take 3 --secs 10 [--expect-all | --expect-recovered 1] [--catalog-fetch] [--fetch src:G0-G1 ...]
 ```
+
+**Check FETCH for `src` and the rungs through moqx.** Checks 1 to 4 below passed against moqx `68fb30e`,
+and so did checks 2 and 4 with two blocks per group; each check's result follows it. Start the
+publisher with `--serve-fetch` and follow moqx's log next to it: `docker logs -f $MOQX 2>&1 | grep -i 'upstream fetch'`
+beside the publisher's `FETCH N <track> ... served` lines shows which FETCHes moqx sent on. The groups
+in `--fetch` are absolute: block b is group b / blocks per group from the start of the run, and the
+publisher's `SUBSCRIBED src ... from G.O` line gives the group the subscription started at. A FETCH of
+`src:0-1000000` asks for the whole track: the part older than `--fetch-window` comes back as the
+unknown range, the rest is the full window (through moqx, that unknown range hits the known issue
+above). Since a fetched copy has no Datagram flag, also look for MALFORMED_TRACK in moqx's log and for
+a PUBLISH_DONE that ends the live subscription (subscribe-check's `tracks` stop growing, the publisher
+logs `UNSUBSCRIBED`):
+
+1. cache on, `src` subscribed, a whole-group FETCH of a group the subscription got
+   (`--fetch src:G-G`): does moqx ask the publisher for the group's tail? Yes: moqx served the group
+   from its cache and asked the publisher only for what follows its last object (empty here). No
+   MALFORMED_TRACK, and a second subscriber stayed subscribed throughout with no block lost.
+2. a FETCH of `rep3` with nobody subscribed to it (`--take 2 --fetch rep3:G0-G1`): forwarded and served.
+   It was, with every object.
+3. the publisher with `--drop-src 0.05`, a FETCH of groups the subscription got: does moqx ask the
+   publisher for the dropped objects (`notInSubscription` > 0 with the publisher's FETCH line), or
+   answer from its cache without them? It asks: one upstream FETCH per dropped object, plus each
+   group's tail. The fetched copies, without the Datagram flag, filled the holes in moqx's cache with
+   no MALFORMED_TRACK and no PUBLISH_DONE on the live subscription. A fetched copy of an object moqx
+   already held never came up, since moqx asks upstream only for what it lacks.
+4. moqx with `-e MOQX_CACHE=false`: every FETCH reaches the publisher. All three did (`src`, `rep3`, and
+   `src` with `:desc`), each answered with the subscription's bytes and a FIN.
+
+**Load check: FETCH next to the live datagrams.** It sets the `--fetch-share` default. Through moqx with
+`MOQX_CACHE=false`, the relay's egress (netem as below) capped at about 1.5 × the baseline's live rate
+(all tracks), with a queue of about 100 ms at that rate (`limit` in packets ≈ rate in bit/s × 0.1 /
+9600, for 1200-byte packets) so that FETCH traffic shows as delay and loss. The metrics are taken over
+the FETCH interval only, since the live seconds before it would dilute them: the subscriber's
+`interval` object, and the publisher's LATE lines for the blocks in `interval.blocks`. `--fetch-secs`
+must let the slowest arm finish: at least 1.2 × the window's bytes (every track, `--fetch-window` s of
+the live rate) ÷ `--fetch-kbps`, that is 1.2 × 30 s ÷ the arm's fraction of the live rate: 240 s at
+0.15 ×, 120 s at 0.3 ×, 80 s at 0.45 ×. A FETCH that runs past it ends the run with "not FIN", and the
+run is void, not a pass. Each FETCH starts at the window's floor and not at group 0, so that its answer
+carries no End of Unknown Range (the known issue above) while its load is still nearly the whole
+window.
+
+```sh
+docker exec $MOQX-tc tc qdisc add dev eth0 root netem rate ${RATE}bit limit $LIMIT
+# with FETCH, N >= 3 runs per --fetch-kbps (0.15, 0.3 and 0.45 x the live rate): the full window of src and
+# every rung; FETCH_SECS 240, 120 and 80. FLOOR: a group just inside the window when the FETCH goes out,
+# (seconds from the publisher's start to the FETCH - --fetch-window + a few seconds) / (--gap x blocks per group)
+node scripts/subscribe-check.ts ... --take 3 --secs 40 --fetch-secs $FETCH_SECS \
+  --fetch src:$FLOOR-1000000 --fetch rep1:$FLOOR-1000000 --fetch rep2:$FLOOR-1000000 --fetch rep3:$FLOOR-1000000
+# baseline, N >= 3 runs: the live tracks only, over a stretch as long as the longest interval.secs of the FETCH runs
+node scripts/subscribe-check.ts ... --take 3 --secs 40 --interval-secs $INTERVAL
+# LATE blocks inside the interval, from the publisher's log (FIRST and LAST: interval.blocks)
+awk -v a=$FIRST -v b=$LAST '$2 == "LATE" { n = $4 + 0; if (n >= a && n <= b) c++ } END { print c + 0 }' publisher.log
+```
+
+Per run, the same seed and clip, all three over the interval: LATE blocks, the datagram loss
+(`interval.datagrams.lossPct`) and `interval.blockDelayMs`. A rate passes when, in every run, LATE
+blocks are at most the baseline's maximum, datagram loss at most the baseline's maximum + 1
+percentage point, and the p95 delay at most the baseline's maximum + 10 %; the default share is the
+highest that passes. Against moqx `68fb30e`, with the 360p clip (live rate 1313 kbit/s
+on the wire, netem `rate 1970000bit limit 21`, 3 runs per arm; the baseline's maxima: p95 112 ms, no
+loss, 19 LATE blocks, from one stall of the test machine): 0.15 × (197 kbit/s) passed in every run
+(p95 114 ms, no loss, no LATE block); 0.3 × (394 kbit/s) missed the delay limit of 123.2 ms in one run
+of three (p95 124 ms); 0.45 × (591 kbit/s) missed it in every run (p95 175 to 176 ms; its 0.7 % loss
+was within the limit). Every answer had FETCH_OK, a FIN and the subscription's bytes, and no session
+closed. So the default share is 0.15.
+
+Checks 2 and 4 also passed with `--gop-frames 24 --objects 12` (two blocks per group, with `:desc`
+FETCHes), so the object stride and the descending order cross moqx; those FETCHes ended inside the
+window, so the descending marker did not cross it. The load arm with two blocks per group passed too,
+at 197 kbit/s (p95 115 to 121 ms against a limit of 124.3 ms, no loss, no LATE block).
 
 **Check with the Playa FEC player.** Build the examples of moq-playa `fec-with-moq-v2`. Its
 `FEC-WITH-MOQ.md` expects a `fec-with-moq` checkout next to it; `FEC_DECODER_SRC` points the build at

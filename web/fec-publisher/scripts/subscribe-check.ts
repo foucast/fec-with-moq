@@ -15,19 +15,37 @@
 // bytes as the subscription's, and ends with FIN; or, when SUBSCRIBE_OK had no Largest Location,
 // unless the FETCH is refused with INVALID_RANGE (draft 18 §10.12.2).
 //
+// --fetch TRACK:G0-G1[:desc] (repeatable) sends a standalone FETCH of groups G0 to G1 of `src` or a rung once
+// --secs have passed, still subscribed (in descending group order with :desc), and waits up to
+// --fetch-secs for each to end. It fails unless each gets FETCH_OK and FIN, every fetched object the
+// subscription also received has the same bytes, and every object the subscription received in the range
+// is fetched or inside an End of Unknown Range (missedByFetch, read in Location order); the blocks of the
+// fetched groups are decoded with the subscription's datagrams alone and with the fetched objects added,
+// and it fails if a decoded frame differs from the clip.
+//
+// `interval` repeats the datagram loss, the lost blocks and blockDelayMs over the blocks whose slot falls
+// in the FETCH interval alone, from the first FETCH sent to the last one ended. --interval-secs D, for a
+// baseline without --fetch, stays subscribed D s more after --secs and takes that stretch as the interval.
+//
 //   node scripts/subscribe-check.ts --url URL --hash HEX --ns NS --media CLIP.mp4 [--take 3] [--secs 15]
 //     [--expect-all] [--expect-recovered MIN] [--blocks-out FILE] [--catalog-fetch]
+//     [--fetch TRACK:G0-G1[:desc] ... [--fetch-secs 30] | --interval-secs D]
 //
 // --blocks-out writes every counted block's datagrams per track (received/sent) and its outcome, to
 // set beside another subscriber's view of the same blocks.
+//
+// blockDelayMs is each decoded block's delay, from its slot (its first frame's LOC timestamp) to the
+// arrival of the datagram that made it decodable (its k-th): the same clock on both ends, so run it on
+// the publisher's machine.
 
 import { readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
-import { RequestError18, type ControlMessage } from "@openmoq/transport";
+import { decodePropertyBlock, RequestError18, type ControlMessage } from "@openmoq/transport";
 import { layoutBlock } from "fec-decoder/src/layout.ts";
 import { address, rungSlices } from "fec-decoder/src/schedule.ts";
 import { connect } from "../src/connect.ts";
 import { BlockCollector, countedBlocks, leastLastBlock, type Arrival } from "../src/collector.ts";
+import { blocksInInterval, missedByFetch, type SeenItem } from "../src/fetch-check.ts";
 import { MediaBlocks, unpackLocObject } from "../src/media.ts";
 import { readVideoTrack } from "../src/mp4.ts";
 import { SOURCE_TRACK } from "../src/producer.ts";
@@ -38,13 +56,23 @@ const { values: a } = parseArgs({
     take: { type: "string", default: "3" }, secs: { type: "string", default: "15" },
     "expect-all": { type: "boolean", default: false }, "expect-recovered": { type: "string" },
     "blocks-out": { type: "string" }, "catalog-fetch": { type: "boolean", default: false },
+    fetch: { type: "string", multiple: true }, "fetch-secs": { type: "string", default: "30" },
+    "interval-secs": { type: "string" },
   },
 });
-if (!a.url || !a.ns || !a.media) {
+const fetchSpecs = (a.fetch ?? []).map((f) => {
+  const m = /^([\w-]+):(\d+)-(\d+)(:desc)?$/.exec(f);
+  if (!m || Number(m[2]) > Number(m[3])) { console.error(`--fetch ${f}: TRACK:G0-G1[:desc], G0 <= G1`); process.exit(2); }
+  return { track: m[1], from: BigInt(m[2]), to: BigInt(m[3]), descending: m[4] !== undefined };
+});
+if (!a.url || !a.ns || !a.media || (fetchSpecs.length && a["interval-secs"] !== undefined)) {
   console.error("usage: node scripts/subscribe-check.ts --url URL [--hash HEX] --ns NS --media CLIP.mp4 [--take N] [--secs S] "
-    + "[--expect-all] [--expect-recovered MIN] [--blocks-out FILE] [--catalog-fetch]");
+    + "[--expect-all] [--expect-recovered MIN] [--blocks-out FILE] [--catalog-fetch] "
+    + "[--fetch TRACK:G0-G1[:desc] ... [--fetch-secs 30] | --interval-secs D]");
   process.exit(2);
 }
+/** Wall-clock ms, the clock of the LOC timestamps a block's slot is read from. */
+const wall = () => performance.timeOrigin + performance.now();
 const say = (l: string) => console.error(`${new Date().toISOString()} [sub] ${l}`);
 const te = new TextEncoder(), td = new TextDecoder();
 const ns = [te.encode(a.ns)];
@@ -127,6 +155,40 @@ const tReady = performance.now();
 
 await new Promise((r) => setTimeout(r, Number(a.secs) * 1000));
 if (catalogFetch) await Promise.race([fetchDone, new Promise((r) => setTimeout(r, 1000))]);
+/** Each --fetch: the objects (group, object, payload), End of Unknown Range markers, and both in the order they came. */
+interface TrackFetch { spec: string; track: string; id?: bigint; objects: [number, number, Uint8Array][];
+  unknown: [number, number][]; items: SeenItem[]; terminal?: string; error?: string; ms?: number }
+const trackFetches: TrackFetch[] = [];
+/** The FETCH interval (or --interval-secs' stretch), wall-clock ms. */
+let interval: { fromMs: number; toMs: number } | undefined;
+if (fetchSpecs.length) interval = { fromMs: wall(), toMs: wall() };
+if (a["interval-secs"] !== undefined) {
+  interval = { fromMs: wall(), toMs: wall() + Number(a["interval-secs"]) * 1000 };
+  await new Promise((r) => setTimeout(r, Number(a["interval-secs"]) * 1000));
+}
+await Promise.all(fetchSpecs.map(async ({ track, from, to, descending }) => {
+  const f: TrackFetch = { spec: `${track}:${from}-${to}${descending ? ":desc" : ""}`, track, objects: [], unknown: [], items: [] };
+  trackFetches.push(f);
+  const t0 = performance.now();
+  let ended: () => void = () => {};
+  const done = new Promise<void>((r) => { ended = r; });
+  try {
+    f.id = await conn.fetch(ns, te.encode(track), { startGroup: from, startObject: 0n, endGroup: to, endObject: 0n,
+      ...(descending ? { groupOrder: "descending" as const } : {}), receiver: {
+      onObject: (o) => {
+        if (o.kind === "data") f.objects.push([Number(o.groupId), Number(o.objectId), o.payload.slice()]);
+        else f.unknown.push([Number(o.groupId), Number(o.objectId)]);
+        f.items.push({ at: [Number(o.groupId), Number(o.objectId)], unknown: o.kind !== "data" });
+      },
+      onClosed: (t) => { f.terminal = t; f.ms = Math.round(performance.now() - t0); ended(); },
+    } });
+    say(`FETCH ${f.id} ${f.spec}`);
+    await Promise.race([done, new Promise((r) => setTimeout(r, Number(a["fetch-secs"]) * 1000))]);
+  } catch (e) {
+    f.error = (e as Error).message;
+  }
+}));
+if (fetchSpecs.length) interval!.toMs = wall();
 await close();
 
 const bpg = fec.blocksPerGroup;
@@ -134,12 +196,15 @@ const blockOf = (group: number, object: number) => bpg === 1 ? group : group * b
 const collector = new BlockCollector(bpg);
 const arrivals: Arrival[] = [];
 const got = new Map<number, Record<string, number>>();
+/** Each block's arrival times (performance.now) on src and the taken rungs. */
+const times = new Map<number, number[]>();
 for (const [alias, group, object, payload, at] of received) {
   const track = aliasTrack.get(alias) ?? `alias${alias}`;
   counts[track] = (counts[track] ?? 0) + 1;
   collector.add(track, group, object, payload);
   const b = blockOf(group, object);
   arrivals.push({ track, block: b, at });
+  if (want.includes(track)) times.set(b, [...(times.get(b) ?? []), at]);
   const g = got.get(b) ?? {};
   g[track] = (g[track] ?? 0) + 1;
   got.set(b, g);
@@ -153,6 +218,10 @@ const lostDetail: string[] = [];
 const sent = { expected: 0, received: 0, missingSrc: 0, missingRep: 0, blocksShort: 0 };
 const shortDetail: string[] = [];
 const perBlock: Record<number, Record<string, string>> = {};
+/** Each counted block's datagrams expected and received, its delay when decoded, and whether it was lost. */
+const blockStats = new Map<number, { expected: number; received: number; delay?: number; lost: boolean }>();
+/** A decoded block and its slot (wall-clock ms), to place the other blocks' slots. */
+let slotRef: { block: number; slotMs: number } | undefined;
 for (const b of ids) {
   // k from the block's own datagrams, or (none arrived) from the clip's LOC objects
   const g = got.get(b) ?? {};
@@ -161,10 +230,14 @@ for (const b of ids) {
   const expect: Record<string, number> = { [SOURCE_TRACK]: k };
   for (let r = 0; r < take; r++) expect[fec.rungs[r]] = slices[r].stop - slices[r].start;
   let short = 0;
+  const stats = { expected: 0, received: 0, delay: undefined as number | undefined, lost: true };
+  blockStats.set(b, stats);
   for (const [t, n] of Object.entries(expect)) {
     const have = g[t] ?? 0;
     sent.expected += n;
     sent.received += have;
+    stats.expected += n;
+    stats.received += have;
     if (have < n) (t === SOURCE_TRACK ? (sent.missingSrc += n - have) : (sent.missingRep += n - have)), short++;
   }
   if (short) {
@@ -180,13 +253,80 @@ for (const b of ids) {
   tally[r.status]++;
   perBlock[b].status = r.status;
   if (r.status === "lost") { lostDetail.push(`block ${b}: k ${r.k} source ${r.source} repair ${r.repair}`); continue; }
+  stats.lost = false;
+  const slotMs = Number(decodePropertyBlock(unpackLocObject(r.objects[0]).props, 0, { profile: "d18-delta-vi64" }).entries[0].value) / 1000;
+  slotRef ??= { block: b, slotMs };
+  const kth = times.get(b)?.sort((x, y) => x - y)[r.k - 1];
+  if (kth !== undefined) stats.delay = performance.timeOrigin + kth - slotMs;
   const want = media.payloads(b);
   r.objects.forEach((o, i) => {
     if (Buffer.compare(unpackLocObject(o).payload, want[i]) !== 0) tally.frameMismatch++;
   });
 }
 
-const failures: string[] = [];
+// The fetched groups' blocks, from the subscription's datagrams alone and with the fetched objects added.
+const fetchOut: Record<string, unknown>[] = [];
+const decoded = { blocks: 0, lostLive: 0, repairedByFetch: 0, lostWithFetch: 0, frameMismatch: 0 };
+const fetchFailures: string[] = [];
+if (trackFetches.length) {
+  const live = new Map<string, Uint8Array>();
+  for (const [alias, group, object, payload] of received) live.set(`${aliasTrack.get(alias)} ${group}.${object}`, payload);
+  const withFetch = new BlockCollector(bpg);
+  for (const [alias, group, object, payload] of received) withFetch.add(aliasTrack.get(alias) ?? `alias${alias}`, group, object, payload);
+  const blocks = new Set<number>();
+  for (const f of trackFetches) {
+    const reply = f.id === undefined ? undefined : replies.get(f.id);
+    const ok = reply?.type === "FETCH_OK" ? reply : undefined, err = reply?.type === "REQUEST_ERROR" ? reply : undefined;
+    let same = 0, differ = 0, notLive = 0;
+    for (const [g, o, payload] of f.objects) {
+      withFetch.add(f.track, g, o, payload);
+      blocks.add(blockOf(g, o));
+      const l = live.get(`${f.track} ${g}.${o}`);
+      if (!l) notLive++; else if (Buffer.compare(l, payload) === 0) same++; else differ++;
+    }
+    // What the subscription got in the range, up to FETCH_OK's End Location, that the FETCH neither sent nor marked unknown
+    const spec = fetchSpecs[trackFetches.indexOf(f)];
+    const end = ok ? [Number(ok.endLocation.group), Number(ok.endLocation.object)] as const : undefined;
+    const onTrack = received.filter(([alias]) => aliasTrack.get(alias) === f.track).map(([, g, o]) => [g, o] as const);
+    const missed = missedByFetch(onTrack, f.items, spec.descending, Number(spec.from), Number(spec.to), end).map(([g, o]) => `${g}.${o}`);
+    fetchOut.push({ spec: f.spec, id: f.id?.toString(), fetchOk: end ? end.join(".") : null, endOfTrack: ok?.endOfTrack ?? null,
+      requestError: err ? `${err.errorCode} ${err.errorReason}` : null, objects: f.objects.length, unknown: f.unknown.map((u) => u.join(".")),
+      sameBytes: same, differ, notInSubscription: notLive, missed: missed.length, missedDetail: missed.slice(0, 10),
+      terminal: f.terminal ?? null, ms: f.ms ?? null, error: f.error ?? null });
+    if (!ok) fetchFailures.push(`FETCH ${f.spec}: no FETCH_OK (${err ? `REQUEST_ERROR ${err.errorCode} ${err.errorReason}` : f.error ?? "no reply"})`);
+    else if (f.terminal !== "fin") fetchFailures.push(`FETCH ${f.spec}: stream ended ${f.terminal ?? "never"}, not FIN`);
+    if (differ) fetchFailures.push(`FETCH ${f.spec}: ${differ} object(s) differ from the subscription's`);
+    if (missed.length) fetchFailures.push(`FETCH ${f.spec}: ${missed.length} object(s) the subscription got neither fetched nor marked unknown`);
+  }
+  for (const b of [...blocks].sort((x, y) => x - y)) {
+    decoded.blocks++;
+    const liveLost = !collector.sizes(b) || collector.decode(b).status === "lost";
+    const r = withFetch.decode(b);
+    if (liveLost) decoded.lostLive++;
+    if (r.status === "lost") { decoded.lostWithFetch++; continue; }
+    if (liveLost) decoded.repairedByFetch++;
+    const want = media.payloads(b);
+    r.objects.forEach((o, i) => { if (Buffer.compare(unpackLocObject(o).payload, want[i]) !== 0) decoded.frameMismatch++; });
+  }
+  if (decoded.frameMismatch) fetchFailures.push(`FETCH: ${decoded.frameMismatch} decoded frame(s) differ from the clip`);
+}
+
+const failures: string[] = [...fetchFailures];
+function spread(xs: number[]) {
+  const s = [...xs].sort((x, y) => x - y), at = (q: number) => Math.round(s[Math.min(s.length - 1, Math.floor(q * s.length))]);
+  return s.length ? { median: at(0.5), p95: at(0.95), max: Math.round(s.at(-1)!), blocks: s.length } : null;
+}
+const delays = [...blockStats.values()].flatMap((s) => (s.delay === undefined ? [] : [s.delay]));
+let intervalOut: Record<string, unknown> | undefined;
+if (interval) {
+  const [first, last] = slotRef ? blocksInInterval(slotRef, fec.blockSeconds * 1000, interval.fromMs, interval.toMs) : [1, 0];
+  const inside = [...blockStats].filter(([b]) => b >= first && b <= last).map(([, s]) => s);
+  const expected = inside.reduce((n, s) => n + s.expected, 0), arrived = inside.reduce((n, s) => n + s.received, 0);
+  intervalOut = { secs: +((interval.toMs - interval.fromMs) / 1000).toFixed(1), blocks: [first, last], blocksCounted: inside.length,
+    datagrams: { expected, received: arrived, lossPct: expected ? +(100 * (expected - arrived) / expected).toFixed(2) : null },
+    lostBlocks: inside.filter((s) => s.lost).length,
+    blockDelayMs: spread(inside.flatMap((s) => (s.delay === undefined ? [] : [s.delay]))) };
+}
 for (const t of want) if (!counts[t]) failures.push(`no ${t} datagram`);
 if (ids.length === 0) failures.push("no block counted");
 const least = leastLastBlock(arrivals, tReady, Number(a.secs), fec.blockSeconds);
@@ -195,13 +335,13 @@ if (ids.length && least !== undefined && ids.at(-1)! < least) {
 }
 if (tally.frameMismatch) failures.push(`${tally.frameMismatch} frame(s) differ from the clip`);
 if (a["expect-all"] && sent.received < sent.expected) failures.push(`${sent.expected - sent.received} datagram(s) missing`);
-let fetchOut: Record<string, unknown> | undefined;
+let catalogOut: Record<string, unknown> | undefined;
 if (a["catalog-fetch"]) {
   const f = catalogFetch;
   const reply = f?.id === undefined ? undefined : replies.get(f.id);
   const ok = reply?.type === "FETCH_OK" ? reply : undefined, err = reply?.type === "REQUEST_ERROR" ? reply : undefined;
   const same = subscribed && fetched.length ? fetched.every((p) => Buffer.compare(p, subscribed!) === 0) : null;
-  fetchOut = { ...f, id: f?.id?.toString(), sameBytesAsSubscription: same, fetchOk: ok ? `${ok.endLocation.group}.${ok.endLocation.object}` : null,
+  catalogOut = { ...f, id: f?.id?.toString(), sameBytesAsSubscription: same, fetchOk: ok ? `${ok.endLocation.group}.${ok.endLocation.object}` : null,
     requestError: err ? `${err.errorCode} ${err.errorReason}` : null };
   const j = f?.joining;
   if (!f) failures.push("catalog FETCH: never sent");
@@ -223,9 +363,10 @@ if (a["expect-recovered"] !== undefined) {
 }
 const out = {
   tracks: counts, blocksChecked: ids.length, firstBlock: ids[0] ?? null, lastBlock: ids.at(-1) ?? null,
-  leastLastBlock: least ?? null,
+  leastLastBlock: least ?? null, blockDelayMs: spread(delays), ...(intervalOut ? { interval: intervalOut } : {}),
   ...tally, malformed: collector.malformed, datagrams: sent, shortDetail, lostDetail: lostDetail.slice(0, 20),
-  ...(fetchOut ? { catalogFetch: fetchOut } : {}),
+  ...(catalogOut ? { catalogFetch: catalogOut } : {}),
+  ...(fetchOut.length ? { fetch: { answers: fetchOut, decoded } } : {}),
   ok: failures.length === 0, failures,
 };
 console.log(JSON.stringify(out, null, 1));
