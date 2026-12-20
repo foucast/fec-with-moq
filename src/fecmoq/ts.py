@@ -498,17 +498,21 @@ class TsBlocks:
 
 def catalog_json(*, source: str, rungs: list[float], block_objects: int, symbol_size: int,
                  mux_rate: int | None, pcr_pid: int | None, object_stride: int,
-                 namespace: str | None = None, scte35_pids=()) -> bytes:
+                 namespace: str | None = None, scte35_pids=(), coder: str = "isal") -> bytes:
     """MSF catalog with the source as an msfts track (packaging "mpeg2ts", msfts 6 and 7.1)
     and the repair rungs under an unregistered packaging, so a player without the FEC stage
     skips them."""
     rung_names = [f"rep{r}" for r in range(1, len(rungs) + 1)]
+    swif = (coder == "swif")
+    scheme = "rlc-gf256" if swif else "rs-cauchy-gf256"
     src = {"name": source, "packaging": "mpeg2ts", "mpeg2tsMode": "unmodified-program",
            "mpeg2tsPacketSize": TS_PACKET, "mpeg2tsRandomAccess": True, "isLive": True,
            "role": "video", "mimeType": "video/mp2t",
-           "x-fec": {"scheme": "rs-cauchy-gf256", "symbolSize": symbol_size,
-                     "blockObjects": block_objects, "objectStride": object_stride,
-                     "rungs": rung_names, "rungFractions": list(rungs)}}
+           "x-fec": {"scheme": scheme, "symbolSize": symbol_size,
+                      "blockObjects": block_objects, "objectStride": object_stride,
+                      "rungs": rung_names, "rungFractions": list(rungs)}}
+    if swif:
+        src["x-fec"]["codec"] = 3
     if namespace:
         src["namespace"] = namespace
     if mux_rate:

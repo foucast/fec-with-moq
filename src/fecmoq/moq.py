@@ -20,7 +20,7 @@ import time
 from aiomoqt.delivery import StreamMapping
 from aiomoqt.track import PublishedTrack
 
-from .codec import Coder, IsalIncrementalEncoder, default_backend
+from .codec import Coder, IsalIncrementalEncoder, SwifIncrementalEncoder, default_backend
 from .symbols import SPAN, erased_symbols, layout_block, to_symbols
 from .synth import P_HI, P_LO, object_sizes, objects
 from .wire import pack_repair
@@ -171,6 +171,8 @@ class BlockSchedule:
         if self.encode_mode not in ("batch", "incremental"):
             raise ValueError(f"FECMOQ_ENCODE={mode!r}; expected batch or incremental")
         if self.encode_mode == "incremental" and self.coder != "isal":
+            if self.coder == "swif":
+                raise ValueError("incremental encoding is not supported with FECMOQ_CODER=swif; use batch")
             raise ValueError("incremental encoding needs FECMOQ_CODER=isal")
         self._inc: dict[int, dict] = {}
         self.repair_after = os.environ.get("FECMOQ_REPAIR_AFTER", "sent").strip().lower()
@@ -227,8 +229,9 @@ class BlockSchedule:
             sizes = [len(o) for o in objs]
             lay = layout_block(sizes, SPAN)
             slices = rung_slices(lay.k, self.rung_fracs)
+            enc_cls = IsalIncrementalEncoder if self.coder == "isal" else SwifIncrementalEncoder
             self._inc[b] = dict(sizes=sizes, lay=lay, slices=slices, syms=to_symbols(lay, objs),
-                                enc=IsalIncrementalEncoder(lay.k, slices[-1].stop, lay.symbol_size),
+                                enc=enc_cls(lay.k, slices[-1].stop, lay.symbol_size),
                                 fed=0, t=0.0)
         return objs
 

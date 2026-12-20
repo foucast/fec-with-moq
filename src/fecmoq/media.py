@@ -178,7 +178,7 @@ class PlainTrack(PublishedTrack):
 
 def catalog_json(media: Mp4Gops, *, n_objects: int, gap_s: float, rungs: list[float],
                  symbol_size: int, source: str = "src", object_stride: int = 256,
-                 plain: str | None = "video") -> bytes:
+                 plain: str | None = "video", coder: str = "isal") -> bytes:
     """The MSF catalog (version draft-02: it uses packagingMetadata, MSF-02 §5.2.5), three kinds
     of track:
 
@@ -191,13 +191,15 @@ def catalog_json(media: Mp4Gops, *, n_objects: int, gap_s: float, rungs: list[fl
     from aiomoqt.media.catalog import Catalog, CatalogTrack
     rung_names = [f"rep{r}" for r in range(1, len(rungs) + 1)]
     fps = round(n_objects / gap_s, 3)
-    fec = {"scheme": "rs-cauchy-gf256", "codec": 2, "symbolSize": symbol_size,
+    scheme = "rlc-gf256" if coder == "swif" else "rs-cauchy-gf256"
+    codec_id = 3 if coder == "swif" else 2
+    fec = {"scheme": scheme, "codec": codec_id, "symbolSize": symbol_size,
            "blockObjects": n_objects, "blockSeconds": gap_s, "rungs": rung_names,
            "rungFractions": list(rungs), "objectFormat": "props_len:u16|properties|payload",
            # A MoQ group is a GOP of blocksPerGroup blocks; symbol j of the group's q-th block is
            # Object q * objectStride + j (source and repair alike).
            "blocksPerGroup": media.blocks_per_gop, "objectStride": object_stride}
-    meta = {"scheme": "rs-cauchy-gf256", "symbolSize": symbol_size, "blockObjects": n_objects,
+    meta = {"scheme": scheme, "symbolSize": symbol_size, "blockObjects": n_objects,
             "blockSeconds": f"{gap_s:g}", "blocksPerGroup": media.blocks_per_gop,
             "objectStride": object_stride, "rungs": len(rungs)}
     if plain:

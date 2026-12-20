@@ -76,6 +76,13 @@ def test_zfec_stays_batch(monkeypatch):
         _schedule(monkeypatch, "zfec", "incremental")
 
 
+def test_swif_stays_batch(monkeypatch):
+    sch = _schedule(monkeypatch, "swif")
+    assert (sch.coder, sch.encode_mode) == ("swif", "batch")
+    with pytest.raises(ValueError, match="not supported"):
+        _schedule(monkeypatch, "swif", "incremental")
+
+
 @pytest.mark.parametrize("policy", ["sent", "queued"])
 def test_release_after_source(monkeypatch, policy):
     import asyncio

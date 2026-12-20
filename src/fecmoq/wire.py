@@ -8,7 +8,7 @@ would reveal those sizes are exactly the ones that were lost.
 
 The first byte was a format version; it now also records which coder produced the
 symbol: 1 = zfec (byte-identical to every object sent before backends existed),
-2 = ISA-L. Its high bit (0x80) marks the INDEXED form, which carries the symbol's global
+2 = ISA-L, 3 = SWIF. Its high bit (0x80) marks the INDEXED form, which carries the symbol's global
 repair index as u16 after the sizes:
 
   codec|0x80:u8 | n_objects:u8 | size[0]:u16 ... size[n-1]:u16 | index:u16 | symbol
@@ -30,7 +30,7 @@ from __future__ import annotations
 import struct
 
 VERSION = 1                       # kept: zfec objects are unchanged on the wire
-CODEC_IDS = {"zfec": 1, "isal": 2}
+CODEC_IDS = {"zfec": 1, "isal": 2, "swif": 3}
 CODEC_NAMES = {v: k for k, v in CODEC_IDS.items()}
 DATAGRAM_MAX_PAYLOAD = 1152   # aiomoqt loopback_bench: "max ~1152B payload at 1200B frame ceiling"
 
