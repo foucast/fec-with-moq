@@ -1,11 +1,12 @@
 # SWIF coder for fec-with-moq: what was done, how it was tested, what remains
 
-Status on 2026-12-20: the work is on the local branch `swif-backend` (from `master` at
-`087b796`), in six commits, not pushed. `git log master..swif-backend` and `git diff --stat
-master` are the authoritative list of changes; this file explains them. The commits are:
-the C shim and vendored sources; the Python backend, wire id and catalog with their tests; the
-vector generators and reference vectors; the benchmark; the transfer tests; the documentation
-(`README.md`, `DESIGN.md`, this file).
+Status on 2026-12-20: the work is on the branch `swif-backend` (from `master` at `087b796`),
+pull request #26. `git log master..swif-backend` and `git diff --stat master` are the
+authoritative list of changes; this file explains them. The commits are: the C shim and the
+swif-codec sources; the Python backend, wire id and catalog with their tests; the vector
+generators and reference vectors; the benchmark; the transfer tests; the documentation
+(`README.md`, `DESIGN.md`, this file); and, after the maintainer's review, the replacement of the
+copied swif-codec sources by a git submodule.
 
 Division of work agreed with the maintainer (Marc Fiuczynski):
 
@@ -39,7 +40,7 @@ New files:
 | `native/Makefile` | `make all` builds `libfecmoq_swif.so` from four swif-codec files (`swif_api.c` includes `swif_rlc_api.c`); `make test` builds `test_shim` with AddressSanitizer and UBSan and compares the coefficients to the golden file |
 | `native/golden/swif_coefs.json` | Reference coefficients: keys 0 to 3, k in {1, 2, 3, 10, 130} (20 cases) |
 | `src/fecmoq/_swif.py` | ctypes loader (`FECMOQ_SWIF_LIB`, next to the package, `native/`, `find_library`) and argtypes |
-| `vendor/swif-codec/` | Unmodified copy of swif-codec's `src/` and `LICENCE.txt` (Simplified BSD) |
+| `vendor/swif-codec/` | Git submodule of irtf-nwcrg/swif-codec pinned to `5d86635` (Simplified BSD licence). The first commits carried an unmodified copy of `src/` and `LICENCE.txt`; the last commit replaces it by the submodule, as the maintainer asked |
 | `scripts/fec_swif_vectors.py` | Generator of the TinyMT32 and coefficient vectors |
 | `tests/test_codec_swif.py` (8 tests) | Round trips, non-MDS statistics, prefix property, one repair short, incremental equals batch, edge cases, wire codec 3 |
 | `tests/make_test_mp4.sh` | Generates the two mp4 fixtures (GOP 12 and GOP 120) the media tests need, with ffmpeg |
@@ -55,7 +56,7 @@ Modified files:
 | `src/fecmoq/moq.py` | `FECMOQ_ENCODE=incremental` is refused with swif (`batch` only) |
 | `scripts/relay_fec.py` | passes the coder to `catalog_json` (6 lines) |
 | `scripts/fec_vectors.py`, `fec_encoder_vectors.py`, `fec_media_vectors.py`, `fec_schedule_vectors.py`, `fec_catalog_vectors.py` | `--codec` option (default `isal`, output for `isal` identical to before); the "needs ISA-L" exit of the schedule script removed for swif |
-| `scripts/setup.sh` | builds the shim when `vendor/swif-codec` is present and carries on if the build fails |
+| `scripts/setup.sh` | builds the shim when `vendor/swif-codec` is present and carries on if the build fails; if the submodule is empty it prints `git submodule update --init vendor/swif-codec` |
 | `.gitignore` | `native/*.so`, `native/test_shim`, `native/*.o`, `tests/fixtures/*.mp4` |
 | `NOTICE` | swif-codec copyright and licence text |
 | `tests/test_roundtrip.py`, `test_codec_backends.py`, `test_media_fec.py`, `test_block_schedule.py`, `test_three_track_catalog.py`, `test_ts.py`, `tests/README.md` | Tests parametrized over `isal` and `swif`, swif catalog test, swif stays in batch mode, receiver retries a decode that returned `None`, instructions for the mp4 fixtures |
@@ -92,7 +93,7 @@ the plan, which Copilot applied and Claude re-checked:
 
 - Build artefacts were not ignored: fixed in `.gitignore`.
 - `setup.sh` aborted for everyone when the shim build failed: guarded.
-- `vendor/swif-codec` was a symlink to `../../swif-codec`: replaced by a copy.
+- `vendor/swif-codec` was a symlink to `../../swif-codec`: replaced first by a copy, then by a git submodule.
 - The shim accepted k = 300 or k = 70000 in decode and `coefs` (truncation to 16 bits): rejected, with C tests.
 - The golden test rewrote its file in the current directory: now `--write-golden <path>` is explicit.
 - `ts.py` added a `codec` field to the ISA-L catalog and `test_media_fec.py` skipped itself without aiomoqt: both undone.
@@ -174,8 +175,7 @@ Points the tests surfaced and did not resolve:
 
 ## 4. What remains for the Python side
 
-- Push `swif-backend` and open the pull request. Session notes (`NOTES.md` files exported from the working sessions) are deliberately not in the history.
-- Ask Marc whether `vendor/swif-codec` may be a copy of the sources (as now) or should be a git submodule.
+- Session notes (`NOTES.md` files exported from the working sessions) are deliberately not in the history.
 - `docs/transfer-tests.md` says part A is written by `check_loopback_matrix.py --out docs/transfer-tests-A.md`; the table was pasted into `docs/transfer-tests.md` instead. Make the command and the file agree.
 - `SwifIncrementalEncoder` is still exported and tested but unreachable through `moq.py`. Either move the accumulation into the C shim (the plan's preferred option) or remove the class.
 - Investigate the encode time on the critical path (a faster accumulation, or encoding from a worker thread) if swif is meant for real-time publishing.

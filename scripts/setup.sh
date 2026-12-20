@@ -32,8 +32,8 @@ if [ -d vendor/swif-codec/src ]; then
     echo "You can rebuild it later with: make -C native all"
   fi
 else
-  echo "SWIF shim not built (vendor/swif-codec missing). To enable it later:"
-  echo "  mkdir -p vendor/swif-codec && cp -a ../swif-codec/src vendor/swif-codec/ && cp -a ../swif-codec/LICENCE.txt vendor/swif-codec/"
+  echo "SWIF shim not built (vendor/swif-codec is empty: submodule not initialized). To enable it later:"
+  echo "  git submodule update --init vendor/swif-codec"
   echo "  make -C native all"
 fi
 

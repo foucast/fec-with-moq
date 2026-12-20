@@ -11,8 +11,11 @@ make -C native all      # libfecmoq_swif.so; needs a C compiler
 make -C native test     # C tests under AddressSanitizer and UBSan, leak detection on
 ```
 
-`vendor/swif-codec/` holds a copy of swif-codec's `src/` and its `LICENCE.txt` (Simplified BSD,
-see `NOTICE`), unmodified. Four of its files are compiled (`swif_api.c`, `swif_prng.c`,
+`vendor/swif-codec/` is a git submodule of
+[irtf-nwcrg/swif-codec](https://github.com/irtf-nwcrg/swif-codec), pinned to commit `5d86635`
+(`git submodule update --init vendor/swif-codec`, or clone with `--recursive`). The sources are
+unmodified; the licence is `LICENCE.txt` in the submodule (Simplified BSD, see `NOTICE`). Four of
+the files under `src/` are compiled (`swif_api.c`, `swif_prng.c`,
 `swif_coding_coefficients.c`, `swif_symbol.c`); `swif_api.c` includes `swif_rlc_api.c`. The
 Makefile prints compiler warnings from the swif-codec sources; they are upstream's.
 
