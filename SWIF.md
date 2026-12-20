@@ -19,9 +19,9 @@ Division of work agreed with the maintainer (Marc Fiuczynski):
 
 | Who | Tool and model | Effort | Role |
 |---|---|---|---|
-| Emmanuel Lochin | | | Direction, decisions, approval of each task, review |
+| Emmanuel Lochin | | | Direction, decisions, approval of each task, code review |
 | GitHub Copilot | GPT-5.3-Codex | medium | Wrote the code and the tests of tasks T1 to T6, the fixes of the audit, and the first documentation pass |
-| Claude (Claude Code) | Claude Sonnet 5.5 (`claude-sonnet-5-5`) | chosen by Emmanuel with `/effort` during the session; the level used for each step is not recorded in the files (to be filled in by Emmanuel: ______) | Read the code and the articles, wrote the work plan given to Copilot, audited Copilot's output twice, then wrote the benchmark (T7), the transfer tests (T9), the documentation additions (T8) and this file |
+| Claude (Claude Code) | Claude Sonnet 5.5 (`claude-sonnet-5-5`) | medium | Read the code and the articles, wrote the work plan given to Copilot, audited Copilot's output twice, then wrote the benchmark (T7), the transfer tests (T9), the documentation additions (T8) and this file |
 
 Claude did not modify Copilot's code or tests. Where a file was touched by both, the split is
 given below. Copilot worked from `../copilot-plan.md` (outside the repository), executed one
