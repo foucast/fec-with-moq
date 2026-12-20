@@ -40,7 +40,7 @@ cases = []
 for (codec, w, h), bpg, frames, n, gap, rungs, sym, source, stride, plain in CASES:
     m = fake_media(codec, w, h, bpg, frames, len(cases))
     out = media.catalog_json(m, n_objects=n, gap_s=gap, rungs=rungs, symbol_size=sym, source=source,
-                             object_stride=stride, plain=plain)
+                             object_stride=stride, plain=plain, coder="isal")
     cases.append({"media": {"codec": codec, "width": w, "height": h, "blocksPerGop": bpg, "sizes": m.sizes},
                   "nObjects": n, "gapS": gap, "rungs": rungs, "symbolSize": sym, "source": source,
                   "objectStride": stride, "plain": plain, "generatedAt": json.loads(out)["generatedAt"],

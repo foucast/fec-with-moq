@@ -9,7 +9,7 @@ The two blocks of "objects" (the last of group 0 and the first of group 1, 10 bl
 what track_objects says the datagram source and each repair rung write, payloads as SHA-256: that
 part needs ISA-L (libisal).
 """
-import base64, hashlib, json, os, random, sys
+import argparse, base64, hashlib, json, os, random, sys
 from types import SimpleNamespace
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
@@ -20,6 +20,10 @@ from fecmoq.moq import BlockSchedule, FetchSpec, rung_slices, track_objects  # n
 
 b64 = lambda b: base64.b64encode(bytes(b)).decode()               # noqa: E731
 sha = lambda b: hashlib.sha256(b).hexdigest()                      # noqa: E731
+ap = argparse.ArgumentParser(description="Generate schedule vectors.")
+ap.add_argument("--codec", default="isal")
+args = ap.parse_args()
+os.environ["FECMOQ_CODER"] = args.codec
 
 FRACS = [[0.15] * 3, [0.25] * 3, [0.1, 0.2, 0.3], [0.05], [0.5, 0.5], [0], []]
 slices = [{"fracs": f, "by_k": [[[r.start, r.stop] for r in rung_slices(k, f)] for k in range(1, 257)]}
@@ -67,8 +71,8 @@ cuts = [cut(12, None, every(12, 36)), cut(12, None, every(12, 40)), cut(12, 120,
         cut(4, 12, every(4, 24)), cut(4, 12, [i % 12 == 0 and i != 12 for i in range(24)]),
         cut(3, 6, [True] * 14), cut(1, None, [True, False, True])]
 
-if default_backend() != "isal":
-    sys.exit("needs ISA-L (libisal): the repair payloads must be ISA-L's")
+if default_backend() != args.codec:
+    sys.exit(f"unexpected backend: wanted {args.codec}, got {default_backend()}")
 
 
 class SmallBlocks(BlockSchedule):
@@ -94,5 +98,6 @@ for b in (9, 10):
                    "source": [[g, o, sch.address(b, j)[2], sha(p)] for j, (g, o, _, p, _) in enumerate(src)],
                    "repair": rungs})
 
-json.dump({"generator": "scripts/fec_schedule_vectors.py", "object_stride": 256, "rung_slices": slices,
+json.dump({"generator": "scripts/fec_schedule_vectors.py", "codec": args.codec,
+           "object_stride": 256, "rung_slices": slices,
            "addresses": addresses, "cut_blocks": cuts, "objects": blocks}, sys.stdout, separators=(",", ":"))
