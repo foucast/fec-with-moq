@@ -1,3 +1,6 @@
 [submodule "vendor/aiomoqt"]
 	path = vendor/aiomoqt
 	url = https://github.com/gmarzot/aiomoqt.git
+[submodule "vendor/swif-codec"]
+	path = vendor/swif-codec
+	url = https://github.com/irtf-nwcrg/swif-codec.git

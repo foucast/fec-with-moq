@@ -25,6 +25,18 @@ pip install -q --upgrade pip
 pip install -e "./vendor/aiomoqt[test,examples]" "aiopquic==0.8.0rc3"
 pip install -e ".[dev]"
 
+if [ -d vendor/swif-codec/src ]; then
+  echo "Building optional SWIF shim..."
+  if ! make -C native all; then
+    echo "SWIF shim build failed; continuing without SWIF backend."
+    echo "You can rebuild it later with: make -C native all"
+  fi
+else
+  echo "SWIF shim not built (vendor/swif-codec missing). To enable it later:"
+  echo "  mkdir -p vendor/swif-codec && cp -a ../swif-codec/src vendor/swif-codec/ && cp -a ../swif-codec/LICENCE.txt vendor/swif-codec/"
+  echo "  make -C native all"
+fi
+
 echo
 echo "Ready. Activate with: . .venv/bin/activate"
 echo "Smoke test (no relay needed):"

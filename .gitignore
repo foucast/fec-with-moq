@@ -16,3 +16,9 @@ certs/
 vectors/
 out.ts
 *.m2ts
+
+# native build outputs
+native/*.so
+native/test_shim
+native/*.o
+tests/fixtures/*.mp4
