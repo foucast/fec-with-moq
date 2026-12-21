@@ -1,4 +1,4 @@
-"""Erasure-coder interface, with two selectable backends.
+"""Erasure-coder interface, with three selectable backends.
 
 Everything else talks to `Coder`, never to a library directly, so backends can be
 swapped or compared side by side.
@@ -9,11 +9,14 @@ swapped or compared side by side.
   zfec  -- table-lookup Reed-Solomon (Vandermonde-based), the original prototype
            coder: no SIMD, slow at large m. Optional and NOT installed by default:
            zfec is GPL-2+. `pip install zfec` yourself if you want to compare.
+  swif  -- SWIF RLC over GF(2^8), no SIMD, via a local C shim (`native/libfecmoq_swif.so`).
+           Unlike RS, this backend is not MDS: with exactly e repair symbols for e
+           erasures, decode can fail on a singular system and returns None.
 
 Selection: `Coder(k, m, backend=...)`, else the FECMOQ_CODER environment variable,
 else "isal".
 
-⚠️ The two backends produce DIFFERENT repair bytes for the same block. Publisher
+⚠️ The backends produce DIFFERENT repair bytes for the same block. Publisher
 and subscriber must use the same backend. The repair wire header records which
 one encoded each object (fecmoq.wire), and unpack_repair refuses a mismatch rather
 than letting a receiver decode garbage.
@@ -35,7 +38,7 @@ import functools
 import os
 
 MAX_N = 256
-BACKENDS = ("zfec", "isal")
+BACKENDS = ("zfec", "isal", "swif")
 
 
 def default_backend() -> str:
@@ -46,6 +49,7 @@ def default_backend() -> str:
 
 
 def _check(k: int, m: int) -> None:
+    # Keep k + m <= 256: repair object ids carry a one-byte lane index per block.
     if k < 1 or m < 0 or k + m > MAX_N:
         raise ValueError(f"need 1 <= k and k + m <= {MAX_N}; got k={k}, m={m}")
 
@@ -133,6 +137,30 @@ def _ptrs(bufs):
 def _inbufs(symbols):
     # ISA-L reads these; copy into ctypes buffers so pointers stay valid.
     return [ctypes.create_string_buffer(s, len(s)) for s in symbols]
+
+
+@functools.lru_cache(maxsize=1)
+def _swif():
+    from ._swif import swif_lib
+    return swif_lib()
+
+
+def _gf_mul(a: int, b: int) -> int:
+    p = 0
+    x, y = a, b
+    for _ in range(8):
+        if y & 1:
+            p ^= x
+        x <<= 1
+        if x & 0x100:
+            x ^= 0x11D
+        y >>= 1
+    return p & 0xFF
+
+
+@functools.lru_cache(maxsize=1)
+def _gf_mul_table() -> tuple[bytes, ...]:
+    return tuple(bytes(_gf_mul(a, b) for b in range(256)) for a in range(256))
 
 
 class IsalCoder:
@@ -239,8 +267,117 @@ class IsalIncrementalEncoder:
         return [o.raw for o in self._out]
 
 
+@functools.lru_cache(maxsize=64)
+def _swif_coeffs(k: int, m: int) -> bytes:
+    if m == 0:
+        return b""
+    out = (ctypes.c_ubyte * (k * m))()
+    rc = _swif().fecmoq_swif_coefs(k, m, out)
+    if rc < 0:
+        raise RuntimeError(f"SWIF coefficient generation failed (rc={rc})")
+    return bytes(out)
+
+
+class SwifCoder:
+    name = "swif"
+
+    def __init__(self, k: int, m: int):
+        _check(k, m)
+        self.k, self.m = k, m
+
+    def encode(self, source: list[bytes]) -> list[bytes]:
+        if len(source) != self.k:
+            raise ValueError("need exactly k source symbols")
+        if self.m == 0:
+            return []
+        n = len(source[0])
+        if any(len(s) != n for s in source):
+            raise ValueError("source symbols must be equal length")
+        src_flat = b"".join(source)
+        src = (ctypes.c_ubyte * len(src_flat)).from_buffer_copy(src_flat)
+        out = (ctypes.c_ubyte * (self.m * n))()
+        rc = _swif().fecmoq_swif_encode(self.k, self.m, n, src, out)
+        if rc < 0:
+            raise RuntimeError(f"SWIF encode failed (rc={rc})")
+        raw = bytes(out)
+        return [raw[j * n:(j + 1) * n] for j in range(self.m)]
+
+    def decode(self, available: dict[int, bytes]) -> list[bytes] | None:
+        k = self.k
+        if len(available) < k:
+            return None
+        missing = [i for i in range(k) if i not in available]
+        if not missing:
+            return [bytes(available[i]) for i in range(k)]
+        repairs = sorted(i for i in available if i >= k)
+        if not repairs:
+            return None
+        n = len(available[repairs[0]])
+        if any(len(v) != n for v in available.values()):
+            raise ValueError("all symbols must have equal length")
+
+        present_mask = (ctypes.c_ubyte * k)()
+        src = bytearray(k * n)
+        for i in range(k):
+            if i in available:
+                present_mask[i] = 1
+                src[i * n:(i + 1) * n] = available[i]
+        src_buf = (ctypes.c_ubyte * len(src)).from_buffer_copy(src)
+
+        keys = [r - k for r in repairs]
+        key_buf = (ctypes.c_uint32 * len(keys))(*keys)
+        rep_flat = b"".join(available[r] for r in repairs)
+        rep_buf = (ctypes.c_ubyte * len(rep_flat)).from_buffer_copy(rep_flat)
+        out = (ctypes.c_ubyte * (k * n))()
+        rec = (ctypes.c_ubyte * k)()
+        rc = _swif().fecmoq_swif_decode(k, n, present_mask, src_buf, len(keys), key_buf, rep_buf, out, rec)
+        if rc < 0:
+            raise RuntimeError(f"SWIF decode failed (rc={rc})")
+
+        raw = bytes(out)
+        out_syms: list[bytes] = []
+        for i in range(k):
+            if i in available:
+                out_syms.append(bytes(available[i]))
+            elif rec[i]:
+                out_syms.append(raw[i * n:(i + 1) * n])
+            else:
+                return None
+        return out_syms
+
+
+class SwifIncrementalEncoder:
+    """SWIF incremental parity update with precomputed coefficient rows."""
+
+    def __init__(self, k: int, m: int, symbol_size: int):
+        _check(k, m)
+        self.k, self.m, self.n = k, m, symbol_size
+        self._seen: set[int] = set()
+        self._out = [bytearray(symbol_size) for _ in range(m)]
+        self._coef = _swif_coeffs(k, m)
+        self._mul = _gf_mul_table()
+
+    def add(self, i: int, symbol: bytes) -> None:
+        if not 0 <= i < self.k or i in self._seen:
+            raise ValueError(f"source index {i} out of range or already added")
+        if len(symbol) != self.n:
+            raise ValueError("symbol length mismatch")
+        for j in range(self.m):
+            coef = self._coef[j * self.k + i]
+            row = self._mul[coef]
+            out = self._out[j]
+            for p, b in enumerate(symbol):
+                out[p] ^= row[b]
+        self._seen.add(i)
+
+    def repair(self) -> list[bytes]:
+        if len(self._seen) != self.k:
+            raise ValueError(f"only {len(self._seen)} of {self.k} source symbols added")
+        return [bytes(o) for o in self._out]
+
+
 # --------------------------------------------------------------------------- facade
-_IMPL = {"zfec": ZfecCoder, "isal": IsalCoder}
+_IMPL = {"zfec": ZfecCoder, "isal": IsalCoder, "swif": SwifCoder}
 
 
 def Coder(k: int, m: int, backend: str | None = None):

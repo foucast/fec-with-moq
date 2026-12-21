@@ -71,6 +71,16 @@ def test_catalog_without_plain_track(schedule):
     assert "plainTrack" not in parse_packaging_metadata(cat["tracks"][0]["packagingMetadata"])
 
 
+def test_catalog_swif_scheme_and_codec(schedule):
+    cat = json.loads(catalog_json(schedule.media, n_objects=N, gap_s=GAP, rungs=[0.15],
+                                  symbol_size=1100, plain="video", coder="swif"))
+    src = {t["name"]: t for t in cat["tracks"]}["src"]
+    meta = parse_packaging_metadata(src["packagingMetadata"])
+    assert meta["scheme"] == "rlc-gf256"
+    assert src["x-fec"]["scheme"] == "rlc-gf256"
+    assert src["x-fec"]["codec"] == 3
+
+
 def test_packaging_metadata_syntax():
     assert packaging_metadata({"a": 1, "b": "x|y:z"}) == "a=1;b=x|y:z"
     assert parse_packaging_metadata("a=1;a=2;;junk;b=") == {"a": "1", "b": ""}

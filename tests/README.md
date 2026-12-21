@@ -2,6 +2,25 @@
 
 Run with `python -m pytest tests/ -q` from the repository root. Tests that need the optional zfec coder skip when it isn't installed.
 
+Some media-path tests need two local mp4 fixtures:
+
+- `FECMOQ_TEST_MP4`: GOP-12 clip for `tests/test_media_fec.py`
+- `FECMOQ_TEST_MP4_GOP`: GOP-120 clip for multi-block-group checks
+
+Generate both with:
+
+```bash
+bash tests/make_test_mp4.sh
+```
+
+Then run:
+
+```bash
+export FECMOQ_TEST_MP4=tests/fixtures/gop12.mp4
+export FECMOQ_TEST_MP4_GOP=tests/fixtures/gop120.mp4
+python -m pytest tests/test_media_fec.py -q
+```
+
 | File | What it checks |
 |---|---|
 | `test_roundtrip.py` | Lose whole source objects, reconstruct them from repair |

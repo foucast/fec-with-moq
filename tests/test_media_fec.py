@@ -12,8 +12,17 @@ group tests also need FECMOQ_TEST_MP4_GOP, an mp4 with GOP FECMOQ_TEST_GOP (defa
 """
 import os
 import random
+import ctypes
+import ctypes.util
+import inspect
 
 import pytest
+
+try:
+    import aiomoqt  # noqa: F401
+    HAVE_AIOMOQT = True
+except Exception:
+    HAVE_AIOMOQT = False
 
 from fecmoq.codec import Coder
 from fecmoq.media import LOC_PROP_TIMESTAMP, MediaBlockSchedule, unpack_loc_object
@@ -22,18 +31,47 @@ from fecmoq.symbols import SPAN, erased_symbols, from_symbols, layout_block, to_
 from fecmoq.wire import pack_repair, unpack_repair
 
 MP4 = os.environ.get("FECMOQ_TEST_MP4", "")
-pytestmark = pytest.mark.skipif(not os.path.exists(MP4), reason="set FECMOQ_TEST_MP4 to a GOP-12 mp4")
+pytestmark = [
+    pytest.mark.skipif(not os.path.exists(MP4), reason="set FECMOQ_TEST_MP4 to a GOP-12 mp4"),
+    pytest.mark.skipif(not HAVE_AIOMOQT, reason="aiomoqt not installed"),
+]
 
 N = 12
 BLOCKS = 40
 
 
-@pytest.fixture(scope="module")
-def schedule():
+def _have_backend(name: str) -> bool:
+    if name == "isal":
+        try:
+            ctypes.CDLL(ctypes.util.find_library("isal") or "libisal.so.2")
+            return True
+        except OSError:
+            return False
     try:
-        Coder(2, 1, "isal")
+        Coder(2, 1, name)
+        return True
+    except Exception:
+        return False
+
+
+BACKENDS = [
+    pytest.param("isal", marks=pytest.mark.skipif(not _have_backend("isal"), reason="ISA-L not installed")),
+    pytest.param("swif", marks=pytest.mark.skipif(not _have_backend("swif"), reason="SWIF shim not available")),
+]
+
+
+@pytest.fixture(scope="module", params=BACKENDS, ids=["isal", "swif"])
+def backend(request):
+    return request.param
+
+
+@pytest.fixture(scope="module")
+def schedule(backend):
+    try:
+        Coder(2, 1, backend)
     except RuntimeError:
-        pytest.skip("ISA-L not available")
+        pytest.skip(f"{backend} backend not available")
+    os.environ["FECMOQ_CODER"] = backend
     return MediaBlockSchedule(media=MP4, seed=7, n_blocks=BLOCKS, n_objects=N, gap_s=0.2)
 
 
@@ -41,27 +79,31 @@ def _decode_props(props: bytes) -> dict:
     from aiomoqt.messages.base import MOQTMessage
     from aiomoqt.utils.buffer import Buffer
     buf = Buffer(data=props, vi64=True)
-    return MOQTMessage._extensions_decode(buf, with_length=False, buf_end=len(props), delta=True)
+    dec = MOQTMessage._extensions_decode
+    if "delta" in inspect.signature(dec).parameters:
+        return dec(buf, with_length=False, buf_end=len(props), delta=True)
+    return dec(buf, with_length=False, buf_end=len(props))
 
 
-def _wire_block(objs):
+def _wire_block(objs, backend: str):
     """Source symbols and repair symbols as they go on the wire (arm B, rungs 0.15 x 3)."""
     sizes = [len(o) for o in objs]
     lay = layout_block(sizes, SPAN)
     syms = to_symbols(lay, objs)
-    m = rung_slices(lay.k, [0.15] * 3)[-1].stop
-    rep = Coder(lay.k, m, "isal").encode(syms)
-    src_wire = [pack_repair(sizes, s, "isal") for s in syms]
-    rep_wire = [pack_repair(sizes, r, "isal") for r in rep]
+    m_base = rung_slices(lay.k, [0.15] * 3)[-1].stop
+    m = min(256 - lay.k, m_base + (2 if backend == "swif" else 0))
+    rep = Coder(lay.k, m, backend).encode(syms)
+    src_wire = [pack_repair(sizes, s, backend) for s in syms]
+    rep_wire = [pack_repair(sizes, r, backend) for r in rep]
     return lay, m, src_wire, rep_wire
 
 
-def _receive(lay, src_wire, rep_wire, missing, reps):
+def _receive(lay, src_wire, rep_wire, missing, reps, backend: str):
     """What a receiver rebuilds from the datagrams that arrived: None if undecodable."""
     k = lay.k
-    avail = {j: unpack_repair(src_wire[j], expect="isal")[1] for j in range(k) if j not in missing}
-    avail.update({k + j: unpack_repair(rep_wire[j], expect="isal")[1] for j in reps})
-    syms = Coder(k, max(1, len(rep_wire)), "isal").decode(avail)
+    avail = {j: unpack_repair(src_wire[j], expect=backend)[1] for j in range(k) if j not in missing}
+    avail.update({k + j: unpack_repair(rep_wire[j], expect=backend)[1] for j in reps})
+    syms = Coder(k, max(1, len(rep_wire)), backend).decode(avail)
     return None if syms is None else from_symbols(lay, syms)
 
 
@@ -106,12 +148,12 @@ def test_stamps_start_when_production_starts(monkeypatch):
     assert s.block(0) is s.block(0)
 
 
-def test_frames_rebuild_byte_identical_under_erasure(schedule):
+def test_frames_rebuild_byte_identical_under_erasure(schedule, backend):
     rng = random.Random(10)
     checked = 0
     for b in range(BLOCKS):
         objs = schedule.block(b)
-        lay, m, src_wire, rep_wire = _wire_block(objs)
+        lay, m, src_wire, rep_wire = _wire_block(objs, backend)
         k = lay.k
         r1 = rung_slices(k, [0.15] * 3)[0]
         patterns = [
@@ -121,7 +163,7 @@ def test_frames_rebuild_byte_identical_under_erasure(schedule):
             ("one frame lost, rung 1", set(erased_symbols(lay, [rng.randrange(1, N)])), list(r1)),
         ]
         for name, missing, reps in patterns:
-            got = _receive(lay, src_wire, rep_wire, missing, reps)
+            got = _receive(lay, src_wire, rep_wire, missing, reps, backend)
             if len(missing) <= len(reps):
                 assert got is not None, (b, name)
                 assert got == objs, (b, name)
@@ -132,7 +174,7 @@ def test_frames_rebuild_byte_identical_under_erasure(schedule):
                 assert got is None, (b, name)
         too_many = set(rng.sample(range(k), min(k, m + 1)))
         if len(too_many) > m:
-            assert _receive(lay, src_wire, rep_wire, too_many, list(range(m))) is None
+            assert _receive(lay, src_wire, rep_wire, too_many, list(range(m)), backend) is None
     assert checked >= 2 * BLOCKS
 
 
@@ -142,13 +184,14 @@ GOP = int(os.environ.get("FECMOQ_TEST_GOP", "120"))
 
 
 @pytest.fixture(scope="module")
-def gop_schedule():
+def gop_schedule(backend):
     if not os.path.exists(MP4_GOP):
         pytest.skip(f"set FECMOQ_TEST_MP4_GOP to a GOP-{GOP} mp4")
     try:
-        Coder(2, 1, "isal")
+        Coder(2, 1, backend)
     except RuntimeError:
-        pytest.skip("ISA-L not available")
+        pytest.skip(f"{backend} backend not available")
+    os.environ["FECMOQ_CODER"] = backend
     return MediaBlockSchedule(media=MP4_GOP, gop_frames=GOP, seed=7, n_blocks=3 * GOP // N,
                               n_objects=N, gap_s=0.2)
 
@@ -177,13 +220,16 @@ def test_gop_blocks_and_addresses(gop_schedule):
                 [gop_schedule.address(b, j)[:2] for j in mine]
 
 
-def test_gop_blocks_rebuild_byte_identical(gop_schedule):
+def test_gop_blocks_rebuild_byte_identical(gop_schedule, backend):
     rng = random.Random(11)
     for b in range(3 * GOP // N):
         objs = gop_schedule.block(b)
-        lay, m, src_wire, rep_wire = _wire_block(objs)
-        missing = set(rng.sample(range(lay.k), rng.randint(1, m)))
-        got = _receive(lay, src_wire, rep_wire, missing, list(range(m)))
+        lay, m, src_wire, rep_wire = _wire_block(objs, backend)
+        emax = min(lay.k, m)
+        if emax < 1:
+            continue
+        missing = set(rng.sample(range(lay.k), rng.randint(1, emax)))
+        got = _receive(lay, src_wire, rep_wire, missing, list(range(m)), backend)
         assert got == objs, b
         for i, o in enumerate(got):
             assert unpack_loc_object(o)[1] == gop_schedule.media.block(b)[i][0]

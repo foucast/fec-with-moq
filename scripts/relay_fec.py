@@ -602,7 +602,8 @@ async def run_pub(a):
         catalog = ts_catalog_json(source=SOURCE_TRACK, rungs=a.rungs, block_objects=a.objects,
                                   symbol_size=fsym.SYMBOL_SIZE, mux_rate=a.ts_rate,
                                   pcr_pid=pcr_pid, object_stride=fmoq.OBJECT_STRIDE,
-                                  scte35_pids=finfo["scte35_pids"] if not live else ())
+                                  scte35_pids=finfo["scte35_pids"] if not live else (),
+                                  coder=schedule.coder)
     elif getattr(a, "media", None):
         # Shaka phase 2: real LOC frames, blocks of --objects frames,
         # a MoQ group per GOP of --gop-frames (default: one block per GOP)
@@ -612,7 +613,8 @@ async def run_pub(a):
                                       rung_fracs=a.rungs)
         catalog = catalog_json(schedule.media, n_objects=a.objects, gap_s=a.gap, rungs=a.rungs,
                                symbol_size=fsym.SYMBOL_SIZE, source=SOURCE_TRACK,
-                               object_stride=fmoq.OBJECT_STRIDE, plain=a.plain_track or None)
+                               object_stride=fmoq.OBJECT_STRIDE, plain=a.plain_track or None,
+                               coder=schedule.coder)
         if schedule.blocks_per_group > 1 and (
                 a.source_mapping != "datagram" or a.repair_mapping != "datagram"
                 or a.mirror_mapping != "none" or a.repair_ids == "per-rung"

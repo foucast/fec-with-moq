@@ -29,6 +29,19 @@ The repair symbols come from a systematic Reed–Solomon code over GF(2^8) with 
 
 Repair symbol j depends only on j and k, not on how many repair symbols were generated. That is what lets the rungs be **additive**: each rung carries its own disjoint slice of the block's repair symbols (by default each rung adds about 15% of k), and a subscriber on rungs 1 to r holds the union of their slices. Because any symbols will do, it doesn't matter which rungs a symbol came from, only how many arrived. The block is encoded once, and every rung sends its slice of that one encode.
 
+### An alternative code: SWIF (experimental)
+
+`FECMOQ_CODER=swif` swaps the Reed–Solomon code for the random linear code of
+[swif-codec](https://github.com/irtf-nwcrg/swif-codec) over the same GF(2^8) (polynomial 0x11d). Blocks, symbols, rungs, repair numbering and the wire header are unchanged; the repair payload's codec byte is 3 instead of 2, and `unpack_repair` refuses a coder mismatch.
+
+- **Coefficients.** Repair symbol j is the sum of the block's source symbols, each times a coefficient taken from a TinyMT32 generator seeded with the 16-bit key j (dense: every coefficient non-zero). The coefficient of source column i depends only on (j, i), so repair symbol j still does not depend on how many were generated, and the rungs stay additive.
+- **Not MDS.** With exactly e repair symbols for e erased symbols, the e by e system is singular for a small fraction of the block. Measured on 1000 real blocks (`scripts/check_loopback_matrix.py`): 99.7 % recovered with e repair symbols, all recovered with e + 1 and with e + 2. A receiver that holds more repair symbols than it needs picks an independent subset by elimination; a singular system means "not yet", and the block is retried when another repair symbol arrives.
+- **Limits kept.** k + m ≤ 256 as before (the object ids carry a one-byte symbol index), and the repair key is the global repair index j.
+- **Cost.** No SIMD, so encoding takes tens of milliseconds for a 131-symbol block where ISA-L takes about one (`docs/bench-swif.md`). The encoder runs after the block's last source object (no incremental mode for SWIF), so it sits on the publisher's critical path.
+- **Catalog.** `scheme=rlc-gf256` and `codec=3`; the ISA-L catalog is unchanged.
+
+The shim that wraps swif-codec is in `native/` (see `native/README.md`). SWIF is selectable, ISA-L stays the default, and nothing about the ISA-L path changes.
+
 ## Mapping onto MoQT
 
 1. **Source objects ride subgroup streams**, by default one stream per MoQ group. They are reliable: QUIC retransmits them, so they eventually arrive.

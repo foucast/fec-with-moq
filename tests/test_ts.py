@@ -225,6 +225,29 @@ def test_reassemble_fec_repairs_a_lost_object():
     assert r.stats["fec"] == 2 and r.stats["lost"] == 0
 
 
+def test_reassemble_retries_decode_after_initial_none(monkeypatch):
+    """If decode is None on an early repair, the block is retried and decodes once more repair arrives."""
+    pytest.importorskip("aiomoqt")
+    data = synth_ts(groups=2, packets_per_group=60)
+    src, rep, eog = _publish(data, rung=0.5)
+    drop = {(1, 2)}
+    real_decode = TsReassembler._decode
+    seen: set[int] = set()
+
+    def flaky_once(self, b):
+        bid = id(b)
+        if bid not in seen and len(b.rep) == 1:
+            seen.add(bid)
+            return None
+        return real_decode(self, b)
+
+    monkeypatch.setattr(TsReassembler, "_decode", flaky_once)
+    r = TsReassembler(4, window=0.5)
+    assert _run(r, src, rep, eog, drop=drop) == data
+    assert r.stats["blocks_decoded"] >= 1
+    assert r.stats["lost"] == 0
+
+
 def test_reassemble_skips_unrecoverable_in_order_and_logs_it():
     data = synth_ts(groups=3, packets_per_group=60)
     src, _rep, eog = _publish(data)
@@ -414,6 +437,7 @@ def test_catalog_has_no_mux_rate_in_unmodified_mode():
     src = cat["tracks"][0]
     assert src["mpeg2tsMode"] == "unmodified-program" and "mpeg2tsMuxRate" not in src
     assert src["bitrate"] == 6_000_000
+    assert "codec" not in src["x-fec"]
 
 
 def test_group_tail_that_comes_after_the_group_end_grace_counts_as_lost():
@@ -691,6 +715,15 @@ def test_scte35_pid_in_psi_and_catalog():
     t = cat["tracks"][0]
     assert t["mpeg2tsScte35Pid"] == 0x102 and t["mpeg2tsMode"] == "unmodified-program"
     assert "mpeg2tsMuxRate" not in t
+
+
+def test_ts_catalog_swif_scheme():
+    import json
+    from fecmoq.ts import catalog_json
+    cat = json.loads(catalog_json(source="src", rungs=[0.15], block_objects=24, symbol_size=1100,
+                                  mux_rate=None, pcr_pid=0x100, object_stride=256, coder="swif"))
+    src = cat["tracks"][0]["x-fec"]
+    assert src["scheme"] == "rlc-gf256" and src["codec"] == 3
 
 
 def test_psi_each_group_default_off_where_the_ts_is_carried_unmodified():

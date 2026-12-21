@@ -1,10 +1,12 @@
 """Both coder backends must satisfy the properties the protection ladder relies on."""
+import ctypes
+import ctypes.util
 import os
 import random
 
 import pytest
 
-from fecmoq.codec import Coder, IsalCoder, IsalIncrementalEncoder
+from fecmoq.codec import Coder, IsalCoder, IsalIncrementalEncoder, SwifCoder, SwifIncrementalEncoder
 from fecmoq.wire import pack_repair, repair_codec, unpack_repair
 
 try:
@@ -13,7 +15,21 @@ try:
 except ImportError:
     HAVE_ZFEC = False
 needs_zfec = pytest.mark.skipif(not HAVE_ZFEC, reason="zfec not installed (optional backend)")
-BACKENDS = [pytest.param("zfec", marks=needs_zfec), "isal"]
+try:
+    ctypes.CDLL(ctypes.util.find_library("isal") or "libisal.so.2")
+    HAVE_ISAL = True
+except OSError:
+    HAVE_ISAL = False
+needs_isal = pytest.mark.skipif(not HAVE_ISAL, reason="ISA-L not installed")
+try:
+    from fecmoq._swif import swif_lib
+    swif_lib()
+    HAVE_SWIF = True
+except Exception:
+    HAVE_SWIF = False
+needs_swif = pytest.mark.skipif(not HAVE_SWIF, reason="SWIF shim not available")
+BACKENDS = [pytest.param("zfec", marks=needs_zfec), pytest.param("isal", marks=needs_isal),
+            pytest.param("swif", marks=needs_swif)]
 SYM = 1100
 
 
@@ -64,6 +80,7 @@ def test_backends_differ_so_wire_must_say_which():
     assert Coder(k, 5, "zfec").encode(src) != Coder(k, 5, "isal").encode(src)
 
 
+@needs_isal
 def test_isal_incremental_matches_batch():
     k, m = 120, 54
     src = _block(4, k)
@@ -71,6 +88,16 @@ def test_isal_incremental_matches_batch():
     for i in random.Random(5).sample(range(k), k):                 # any arrival order
         inc.add(i, src[i])
     assert inc.repair() == IsalCoder(k, m).encode(src)
+
+
+@needs_swif
+def test_swif_incremental_matches_batch():
+    k, m = 90, 40
+    src = _block(6, k)
+    inc = SwifIncrementalEncoder(k, m, SYM)
+    for i in random.Random(7).sample(range(k), k):
+        inc.add(i, src[i])
+    assert inc.repair() == SwifCoder(k, m).encode(src)
 
 
 def test_wire_records_codec_and_rejects_mismatch():

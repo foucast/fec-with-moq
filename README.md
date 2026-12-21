@@ -22,7 +22,7 @@ The publisher's MSF catalog (version `draft-02`) has three kinds of track, so pl
 | `src` | `x-fec-source` | datagrams: the same frames as FEC source symbols | FEC players |
 | `rep1`..`rep3` | `x-fec-repair` | datagrams: repair, one rung per track | FEC players, as many rungs as their path needs |
 
-The FEC parameters are in each track's `packagingMetadata` (`key=value;...`, MSF-02 §5.2.5), for example (abridged) `scheme=rs-cauchy-gf256;symbolSize=1100;blockObjects=12;rungs=3;plainTrack=video` on `src` and `source=src;rung=1;fraction=0.15` on a repair track. The two `x-` packaging names are placeholders until MSF has a packaging registry. A FEC player selects `video` as usual, then subscribes to `src` and the repair tracks in its place. The relay forwards each viewer only the tracks it asked for, so a plain viewer receives no FEC bytes. `relay_fec.py pub --no-plain` leaves the plain track out, for comparison runs.
+The FEC parameters are in each track's `packagingMetadata` (`key=value;...`, MSF-02 §5.2.5), for example (abridged) `scheme=rs-cauchy-gf256;symbolSize=1100;blockObjects=12;rungs=3;plainTrack=video` on `src` and `source=src;rung=1;fraction=0.15` on a repair track. With the SWIF backend, the scheme is `rlc-gf256` instead. The two `x-` packaging names are placeholders until MSF has a packaging registry. A FEC player selects `video` as usual, then subscribes to `src` and the repair tracks in its place. The relay forwards each viewer only the tracks it asked for, so a plain viewer receives no FEC bytes. `relay_fec.py pub --no-plain` leaves the plain track out, for comparison runs.
 
 Not yet shown: congestion with real cross traffic, bitrate and protection chosen together, content-aware protection, or multicast.
 
@@ -30,7 +30,7 @@ Not yet shown: congestion with real cross traffic, bitrate and protection chosen
 
 | Path | What |
 |---|---|
-| `src/fecmoq/` | The repair layer in Python: Reed–Solomon coder (`codec.py`), symbol layout and wire format (`symbols.py`, `wire.py`), MoQ publishing and FETCH answers (`moq.py`), media timeline and catalog (`media.py`), MPEG-TS objects and reassembly (`ts.py`, `ts_moq.py`), the subscriber's arrival records (`arrivals.py`) |
+| `src/fecmoq/` | The repair layer in Python: FEC coders (ISA-L Reed-Solomon and SWIF in `codec.py`), symbol layout and wire format (`symbols.py`, `wire.py`), MoQ publishing and FETCH answers (`moq.py`), media timeline and catalog (`media.py`), MPEG-TS objects and reassembly (`ts.py`, `ts_moq.py`), the subscriber's arrival records (`arrivals.py`) |
 | `scripts/relay_fec.py` | Publisher, measurement subscriber and offline analysis through a relay (`pub`, `sub`, `analyze`), for synthetic blocks, real media or MPEG-TS |
 | `scripts/loopback_fec.py` | Source plus repair tracks over loopback, no relay |
 | `scripts/fetch_*.py`, `scripts/relay_edge_probe.py` | Protocol probes: FETCH by range, FETCH decoding, relay edge cases |
@@ -62,6 +62,18 @@ Through a relay, the tools default to OpenMoQ's public relays, `moqt://lb.moqx.a
 Tested on Ubuntu 24.04. If it doesn't work on your system, please open an issue, and if you can fix it, send a pull request from your fork.
 
 The coder is ISA-L (Cauchy Reed–Solomon). An older zfec backend is kept as an optional comparison; it isn't installed by default because zfec is GPL-2+.
+
+## SWIF backend (experimental)
+
+A second coder, random linear coding over GF(2^8) from [swif-codec](https://github.com/irtf-nwcrg/swif-codec), is selectable next to ISA-L. ISA-L stays the default and nothing changes unless you ask for it.
+
+```bash
+make -C native all                  # needs a C compiler; scripts/setup.sh does it when vendor/swif-codec is present
+FECMOQ_CODER=swif python scripts/relay_fec.py pub ...    # publisher and subscriber must use the same coder
+python -m pytest tests/test_codec_swif.py -q
+```
+
+SWIF is not MDS (decoding with exactly as many repair symbols as erased ones fails about 0.3 % of the time) and has no SIMD, so encoding is slower than ISA-L's. The numbers are in [`docs/bench-swif.md`](docs/bench-swif.md) and the loss tests in [`docs/transfer-tests.md`](docs/transfer-tests.md). How it fits the design: [`DESIGN.md`](DESIGN.md), "An alternative code: SWIF". Build and test details of the C shim: [`native/README.md`](native/README.md).
 
 ## MPEG-TS in and out
 
