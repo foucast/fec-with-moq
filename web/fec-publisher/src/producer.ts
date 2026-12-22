@@ -4,10 +4,11 @@
 // to one datagram queue, a block's repair stays behind its source, and the source leaves before the
 // repair is encoded.
 
+import { catalogJson, type CatalogMedia, type CoderName } from "fec-decoder/src/catalog.ts";
 import { encode, MAX_N } from "fec-decoder/src/encoder.ts";
 import { layoutBlock, toSymbols, SYMBOL_SIZE } from "fec-decoder/src/layout.ts";
 import { CODEC_ISAL, DATAGRAM_MAX_PAYLOAD } from "fec-decoder/src/wire.ts";
-import { repairObjects, repairTrackName, rungSlices, sourceObjects,
+import { OBJECT_STRIDE, repairObjects, repairTrackName, rungSlices, sourceObjects,
   type TrackObject } from "fec-decoder/src/schedule.ts";
 
 export const SOURCE_TRACK = "src";
@@ -32,6 +33,12 @@ export function* blockDatagrams(b: number, objects: Uint8Array[], rungFracs: num
     const track = repairTrackName(r + 1);
     for (const o of repairObjects(b, s, sizes, repair, blocksPerGroup, codec)) yield { track, ...o };
   }
+}
+
+/** The catalog of this publisher's tracks; its x-fec names `coder`, the code of every datagram. */
+export function fecCatalog(media: CatalogMedia, o: { nObjects: number; gapS: number; rungs: number[]; plain: string | null;
+  coder: CoderName }): Uint8Array {
+  return catalogJson(media, { ...o, symbolSize: SYMBOL_SIZE, source: SOURCE_TRACK, objectStride: OBJECT_STRIDE });
 }
 
 /** The largest repair-format payload of a block of n objects (codec, count, n sizes, symbol). */

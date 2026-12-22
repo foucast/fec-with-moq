@@ -11,9 +11,9 @@ import { decodeFetchHeader18, decodeFetchObject18, encodeFetchEndOfRange18, enco
 import type { MoqtConnection } from "@openmoq/webtransport";
 import { MediaBlocks, unpackLocObject } from "../src/media.ts";
 import { BlockCollector } from "../src/collector.ts";
-import { blockDatagrams, SOURCE_TRACK, type Datagram } from "../src/producer.ts";
+import { blockDatagrams, fecCatalog, SOURCE_TRACK, type Datagram } from "../src/producer.ts";
 import { CODEC_ISAL, CODEC_SWIF, parseRepairObject } from "fec-decoder/src/wire.ts";
-import type { CoderName } from "fec-decoder/src/catalog.ts";
+import { xFecCodec, type CoderName } from "fec-decoder/src/catalog.ts";
 import { CATALOG_FETCH_GROUPS, FETCH_STALL_S, FecPublisher } from "../src/publisher.ts";
 import { filterWindow, requestedFilter, subscribeOkParams, type Location } from "../src/filter.ts";
 
@@ -255,9 +255,12 @@ const sentTo = (c: FakeConn, id: bigint) =>
   c.datagrams.filter((d) => d.alias === c.accepted.get(id)!.alias).map((d) => [Number(d.group), Number(d.object)]);
 
 for (const [coder, codec] of [[undefined, CODEC_ISAL], ["isal", CODEC_ISAL], ["swif", CODEC_SWIF]] as const) {
-  test(`coder ${coder ?? "(default)"}: every src and repair datagram carries codec ${codec}, and lost source comes back`, async () => {
+  test(`coder ${coder ?? "(default)"}: the catalog's x-fec and every src and repair datagram carry codec ${codec}, and lost source comes back`, async () => {
     const c = new FakeConn();
-    const pub = new FecPublisher({ url: "", namespace: "ns", media, catalog: new Uint8Array([1]), rungs: RUNGS,
+    const catalog = fecCatalog(media.catalogMedia(), { nObjects: 12, gapS: 0.005, rungs: RUNGS, plain: null, coder: coder ?? "isal" });
+    const src = JSON.parse(new TextDecoder().decode(catalog)).tracks.find((t: { packaging: string }) => t.packaging === "x-fec-source");
+    assert.equal(xFecCodec(src["x-fec"]), codec);
+    const pub = new FecPublisher({ url: "", namespace: "ns", media, catalog, rungs: RUNGS,
       blocks: 6, log: () => {}, coder: coder as CoderName | undefined });
     pub.attach(c as unknown as MoqtConnection);
     const ids = new Map(["src", "rep1", "rep2", "rep3"].map((t) => [c.subscribe(t), t]));
@@ -283,6 +286,11 @@ for (const [coder, codec] of [[undefined, CODEC_ISAL], ["isal", CODEC_ISAL], ["s
     }
   });
 }
+
+test("an unknown coder is refused when the publisher is made", () => {
+  assert.throws(() => new FecPublisher({ url: "", namespace: "ns", media, catalog: new Uint8Array([1]), rungs: RUNGS,
+    coder: "zfec" as CoderName }), RangeError);
+});
 
 test("filters: subscriptions made in group 0's second block get what their filter selects", async () => {
   const ids: Record<string, bigint> = {};

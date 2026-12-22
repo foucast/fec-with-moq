@@ -4,6 +4,8 @@
 
 import { FETCH_SHARE, FETCH_WINDOW_S } from "./publisher.ts";
 
+import { FEC_CODERS } from "fec-decoder/src/catalog.ts";
+
 export const PUBLISHER_OPTIONS = {
   url: { type: "string" }, hash: { type: "string" }, ns: { type: "string" }, media: { type: "string" },
   objects: { type: "string", default: "12" }, gap: { type: "string", default: "0.2" },
@@ -16,6 +18,11 @@ export const PUBLISHER_OPTIONS = {
   "fetch-share": { type: "string", default: String(FETCH_SHARE) }, "fetch-kbps": { type: "string" },
   coder: { type: "string", default: "isal" },
 } as const;
+
+/** Why --coder can't be used, or undefined: isal (Reed-Solomon) or swif. */
+export function coderError(name: string): string | undefined {
+  if (!Object.hasOwn(FEC_CODERS, name)) return `--coder ${name}: isal (Reed-Solomon) or swif`;
+}
 
 /**
  * Why --pace-source / --pace-repair can't be used, or undefined. Each is a fraction of the block period

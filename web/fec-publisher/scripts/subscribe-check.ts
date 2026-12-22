@@ -37,15 +37,17 @@
 // blockDelayMs is each decoded block's delay, from its slot (its first frame's LOC timestamp) to the
 // arrival of the datagram that made it decodable (its k-th): the same clock on both ends, so run it on
 // the publisher's machine.
+//
+// A catalog whose x-fec names no code this check decodes is refused (exit 2). Datagrams are decoded with
+// the code it names; one of another codec counts as malformed.
 
 import { readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { decodePropertyBlock, RequestError18, type ControlMessage } from "@openmoq/transport";
-import { xFecCodec } from "fec-decoder/src/catalog.ts";
 import { layoutBlock } from "fec-decoder/src/layout.ts";
 import { address, rungSlices } from "fec-decoder/src/schedule.ts";
 import { connect } from "../src/connect.ts";
-import { BlockCollector, countedBlocks, leastLastBlock, type Arrival } from "../src/collector.ts";
+import { BlockCollector, catalogCollector, countedBlocks, leastLastBlock, type Arrival } from "../src/collector.ts";
 import { blocksInInterval, missedByFetch, type SeenItem } from "../src/fetch-check.ts";
 import { MediaBlocks, unpackLocObject } from "../src/media.ts";
 import { readVideoTrack } from "../src/mp4.ts";
@@ -146,12 +148,13 @@ const src = catalog!.tracks.find((t) => t.packaging === "x-fec-source")!;
 const fec = src["x-fec"] as { blocksPerGroup: number; blockObjects: number; blockSeconds: number; rungs: string[];
   rungFractions: number[]; scheme?: string; codec?: number };
 // The decoder is the one the catalog names; a datagram of another codec counts as malformed.
-const codec = xFecCodec(fec);
-if (codec === undefined) {
-  say(`REFUSED catalog: scheme ${fec.scheme} codec ${fec.codec} is not a code this check decodes`);
+const named = catalogCollector(fec, fec.blocksPerGroup);
+if ("refused" in named) {
+  say(`REFUSED catalog: ${named.refused}`);
   await close();
   process.exit(2);
 }
+const { collector, codec } = named;
 say(`catalog scheme ${fec.scheme} codec ${codec}`);
 const take = Math.min(Number(a.take), fec.rungs.length);
 const want = [SOURCE_TRACK, ...fec.rungs.slice(0, take)];
@@ -202,7 +205,6 @@ await close();
 
 const bpg = fec.blocksPerGroup;
 const blockOf = (group: number, object: number) => bpg === 1 ? group : group * bpg + Math.floor(object / 256);
-const collector = new BlockCollector(bpg, codec);
 const arrivals: Arrival[] = [];
 const got = new Map<number, Record<string, number>>();
 /** Each block's arrival times (performance.now) on src and the taken rungs. */

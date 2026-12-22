@@ -10,7 +10,8 @@ import { layoutBlock, toSymbols } from "fec-decoder/src/layout.ts";
 import { repairObjects, repairTrackName, rungSlices, sourceObjects } from "fec-decoder/src/schedule.ts";
 import { encodeSwif } from "fec-decoder/src/swif.ts";
 import { CODEC_SWIF, CODEC_ZFEC, packRepairObject, parseRepairObject } from "fec-decoder/src/wire.ts";
-import { BlockCollector, countedBlocks, leastLastBlock, type Arrival } from "../src/collector.ts";
+import { BlockCollector, catalogCollector, countedBlocks, leastLastBlock, type Arrival } from "../src/collector.ts";
+import { catalog } from "fec-decoder/src/catalog.ts";
 import { SOURCE_TRACK } from "../src/producer.ts";
 
 const span = (track: string, from: number, to: number, at: number): Arrival[] =>
@@ -179,4 +180,41 @@ test("a codec 1 (zfec) block is refused, not decoded", () => {
   const r = c.decode(0);
   assert.equal(r.status, "lost");
   assert.match(r.status === "lost" ? r.reason : "", /codec 1 has no decoder/);
+});
+
+// The vectors are generated from the Python reference implementation (fecmoq) by scripts/fec_catalog_vectors.py (foucast/fec-with-moq d0c35e5).
+const catalogCases = (JSON.parse(readFileSync(new URL("../../fec-decoder/test/catalog-vectors.json", import.meta.url), "utf8")) as
+  { cases: (Parameters<typeof catalog>[1] & { media: Parameters<typeof catalog>[0]; json: string })[] }).cases;
+const xfecOf = (tracks: { packaging: string; "x-fec"?: unknown }[]) =>
+  tracks.find((t) => t.packaging === "x-fec-source")!["x-fec"] as Record<string, unknown>;
+
+test("catalogCollector: the reference catalogs give a codec 2 collector, which counts codec 3 datagrams as malformed", () => {
+  const ds = swifDatagrams(0);
+  for (const c of catalogCases) {
+    const named = catalogCollector(xfecOf(JSON.parse(c.json).tracks), 1);
+    assert.ok("collector" in named, "refused" in named ? named.refused : "");
+    assert.equal(named.codec, 2);
+    for (const d of ds.slice(0, 5)) named.collector.add(d.track, d.group, d.object, d.payload);
+    assert.equal(named.collector.malformed, 5);
+  }
+});
+
+test("catalogCollector: a swif catalog gives a codec 3 collector that decodes the codec 3 datagrams", () => {
+  const c = catalogCases[0];
+  const named = catalogCollector(xfecOf(catalog(c.media, { ...c, coder: "swif" }).tracks as never), 1);
+  assert.ok("collector" in named);
+  assert.equal(named.codec, 3);
+  for (const d of swifDatagrams(0)) if (!(isSrc(d) && d.j === 9)) named.collector.add(d.track, d.group, d.object, d.payload);
+  assert.equal(named.collector.malformed, 0);
+  const r = named.collector.decode(0);
+  assert.equal(r.status, "recovered", r.status === "lost" ? r.reason : "");
+  sameBytes(r.status === "recovered" && r.objects, swifObjects, "object");
+});
+
+test("catalogCollector: a catalog naming no code decoded here is refused", () => {
+  for (const x of [{ scheme: "rs-cauchy-gf256", codec: 3 }, { scheme: "rlc-gf256" }, { scheme: "rs-vandermonde", codec: 2 }, {}]) {
+    const named = catalogCollector(x, 1);
+    assert.ok("refused" in named, JSON.stringify(x));
+    assert.match(named.refused, /is not a code decoded here/);
+  }
 });
