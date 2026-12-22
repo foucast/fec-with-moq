@@ -69,3 +69,8 @@ test("--fetch-kbps, when given, overrides the share; the share is still checked"
   assert.match(fetchError(fetchOptions(parse(["--fetch-kbps", "0"])))!, /^--fetch-kbps 0: /);
   assert.match(fetchError(fetchOptions(parse(["--fetch-share", "0", "--fetch-kbps", "500"])))!, /^--fetch-share 0: /);
 });
+
+test("--coder: Reed-Solomon (isal) by default, swif when asked", () => {
+  assert.equal(parse([]).coder, "isal");
+  assert.equal(parse(["--coder", "swif"]).coder, "swif");
+});

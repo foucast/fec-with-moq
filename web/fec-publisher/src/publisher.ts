@@ -14,6 +14,8 @@
 import { FetchState, MAX_VI64, MessageParam, PublishDoneCode18, RequestError18, SubgroupIdMode, vi64EncodingLength,
   type Fetch, type SubscriptionWindow } from "@openmoq/transport";
 import type { MoqtConnection } from "@openmoq/webtransport";
+import { FEC_CODERS, type CoderName } from "fec-decoder/src/catalog.ts";
+import { coderFor } from "fec-decoder/src/coder.ts";
 import { layoutBlock } from "fec-decoder/src/layout.ts";
 import { repairTrackName, rungSlices } from "fec-decoder/src/schedule.ts";
 import { connect } from "./connect.ts";
@@ -110,6 +112,8 @@ export interface PublisherOptions {
   media: MediaBlocks;
   catalog: Uint8Array;
   rungs: number[];
+  /** The FEC code of the source and repair datagrams, as the catalog names it (default isal). */
+  coder?: CoderName;
   /** The plain track's name (the catalog's `video`); none when absent. */
   plain?: string;
   catalogIntervalS?: number;
@@ -720,14 +724,15 @@ export class FecPublisher {
    * block's source. Unpaced, the rungs go back to back in rung order on one queue.
    */
   private async sendBlock(b: number, objects: Uint8Array[], rungs: number[], gapMs: number): Promise<void> {
-    const { paceSource = 0, paceRepair = 0, media } = this.o;
+    const { paceSource = 0, paceRepair = 0, media, coder = "isal" } = this.o;
+    const { codec } = FEC_CODERS[coder];
     const k = layoutBlock(objects.map((o) => o.length)).k;
     const repair = new Map<string, Datagram[]>();
     const t0 = performance.now();
     this.sourceBlock = b;
     this.history?.begin(b, k);
     let j = 0;
-    for (const d of blockDatagrams(b, objects, rungs, media.blocksPerGroup)) {
+    for (const d of blockDatagrams(b, objects, rungs, media.blocksPerGroup, coderFor(codec).encode, codec)) {
       if (d.track === SOURCE_TRACK) {
         if (paceSource) await until(t0 + j * paceSource * gapMs / k);
         await this.send(d, b);
