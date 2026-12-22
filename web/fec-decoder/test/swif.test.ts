@@ -28,6 +28,17 @@ const swifVectors = load("./swif-vectors.json");
 
 const CODEC_SWIF = 3;
 
+// Symbol lists compared symbol by symbol: on a mismatch the message names the first differing symbol
+// and byte, instead of a diff of whole blocks.
+function sameSymbols(actual: Uint8Array[], expected: Uint8Array[], what = "") {
+  assert.equal(actual.length, expected.length, `${what} symbol count`);
+  actual.forEach((a, i) => {
+    if (a.length !== expected[i].length) assert.fail(`${what} symbol ${i}: ${a.length} B, expected ${expected[i].length} B`);
+    const p = a.findIndex((x, q) => x !== expected[i][q]);
+    if (p >= 0) assert.fail(`${what} symbol ${i}, byte ${p}: ${a[p]}, expected ${expected[i][p]}`);
+  });
+}
+
 const draw = (seed: number, n: number) => {
   const prng = new TinyMT32(seed);
   return Array.from({ length: n }, () => prng.generateUint32());
@@ -154,9 +165,9 @@ for (const c of encoderCases) {
     assert.equal(lay.k, c.k);
     assert.equal(lay.k * c.symbol_size - c.sizes.reduce((a, s) => a + s, 0), c.padding);
     const repair = encodeSwif(toSymbols(lay, c.objects.map(bytes)), c.m);
-    assert.deepEqual(repair, c.repair.map(bytes));
-    assert.deepEqual(repair.map((r) => packSwif(c.sizes, r)), c.packed.map(bytes));
-    assert.deepEqual(repair.map((r, j) => packSwif(c.sizes, r, j)), c.packed_indexed.map(bytes));
+    sameSymbols(repair, c.repair.map(bytes), "repair");
+    sameSymbols(repair.map((r) => packSwif(c.sizes, r)), c.packed.map(bytes), "packed");
+    sameSymbols(repair.map((r, j) => packSwif(c.sizes, r, j)), c.packed_indexed.map(bytes), "packed_indexed");
   });
 }
 
@@ -168,8 +179,8 @@ for (const b of coefsVectors.blocks as CoefsBlock[]) {
     const lay = layoutBlock(b.sizes, SYMBOL_SIZE);
     assert.equal(lay.k, b.k);
     const repair = encodeSwif(toSymbols(lay, b.objects.map(bytes)), b.m);
-    assert.deepEqual(repair, b.repair.map(bytes));
-    assert.deepEqual(repair.map((r, j) => packSwif(b.sizes, r, j)), b.repair_objects.map(bytes));
+    sameSymbols(repair, b.repair.map(bytes), "repair");
+    sameSymbols(repair.map((r, j) => packSwif(b.sizes, r, j)), b.repair_objects.map(bytes), "repair_objects");
   });
 }
 
@@ -186,16 +197,16 @@ for (const b of swifBlocks) {
     assert.equal(lay.k, b.k);
     const repair = encodeSwif(toSymbols(lay, b.objects.map(bytes)), b.m);
     const wire = b.repair_objects.map(bytes);
-    wire.forEach((p, j) => assert.deepEqual(p, packSwif(b.sizes, repair[j], p[0] & INDEXED ? j : null), `repair ${j}`));
+    sameSymbols(wire, wire.map((p, j) => packSwif(b.sizes, repair[j], p[0] & INDEXED ? j : null)), "repair_objects");
   });
 }
 
 test("encoder: repair symbol j doesn't depend on m; with k = 1 it is coef(j, 0) * source[0]", () => {
   const source = Array.from({ length: 20 }, (_, i) => Uint8Array.from({ length: 50 }, (_, p) => (i * 31 + p * 7 + 1) & 0xff));
   const big = encodeSwif(source, 30);
-  for (const m of [0, 1, 3, 7, 19]) assert.deepEqual(encodeSwif(source, m), big.slice(0, m));
+  for (const m of [0, 1, 3, 7, 19]) sameSymbols(encodeSwif(source, m), big.slice(0, m), `m = ${m}`);
   const one = encodeSwif([source[3]], 4);
-  one.forEach((r, j) => assert.deepEqual(r, source[3].map((x) => mul(swifCoef(j, 0), x)), `j=${j}`));
+  sameSymbols(one, one.map((_, j) => source[3].map((x) => mul(swifCoef(j, 0), x))), "k = 1");
 });
 
 test("encoder: bad parameters throw", () => {
@@ -237,9 +248,26 @@ for (const b of swifBlocks) for (const [n, c] of b.cases.entries()) {
     }
     assert.equal(res.ok ? "ok" : "fail", c.expect, res.ok ? "" : res.reason);
     if (res.ok) {
-      assert.deepEqual(res.value, symbols);
-      assert.deepEqual(fromSymbols(lay, res.value), b.objects.map(bytes));
+      sameSymbols(res.value, symbols, "recovered");
+      sameSymbols(fromSymbols(lay, res.value), b.objects.map(bytes), "objects");
     }
+  });
+}
+
+interface WireCase { name: string; object: string; codec: number; indexed: boolean; n_objects: number; sizes: number[];
+  index: number | null; symbol: string; length: number }
+for (const w of swifVectors.wire as WireCase[]) {
+  test(`swif-vectors.json wire ${w.name}: the codec 3 layout, unpacked and packed again`, () => {
+    // The vectors are generated from the Python reference implementation (fecmoq) by scripts/fec_vectors.py (foucast/fec-with-moq 3d690a3).
+    const p = bytes(w.object);
+    assert.equal(p.length, w.length);
+    assert.equal(w.codec, CODEC_SWIF);
+    assert.equal((p[0] & INDEXED) !== 0, w.indexed);
+    assert.equal(p[1], w.n_objects);
+    const [index, symbol] = unpackSwif(p, -1);
+    assert.equal(index, w.index ?? -1);
+    sameSymbols([symbol], [bytes(w.symbol)], "symbol");
+    sameSymbols([packSwif(w.sizes, symbol, w.index)], [p], "object");
   });
 }
 
@@ -260,7 +288,7 @@ for (const [missing, fail, ok] of HARDER) {
     assert.equal(bad.ok, false);
     const good = decodeCase(b, missing, ok);
     assert.ok(good.res.ok, good.res.ok ? "" : good.res.reason);
-    assert.deepEqual(good.res.value, good.symbols);
+    sameSymbols(good.res.value, good.symbols, "recovered");
   });
 }
 
@@ -286,7 +314,7 @@ function trial(r: ReturnType<typeof rand>, k: number, e: number, extra: number[]
   const src = new Map(source.map((s, i) => [i, s] as const).filter(([i]) => !missing.includes(i)));
   return extra.map((x) => {
     const res = recoverSymbolsSwif(k, src, new Map(keys.slice(0, e + x).map((j) => [j, repair[j]])));
-    if (res.ok) assert.deepEqual(res.value, source, `k=${k} missing ${missing} keys ${keys.slice(0, e + x)}`);
+    if (res.ok) sameSymbols(res.value, source, `k=${k} missing ${missing} keys ${keys.slice(0, e + x)}`);
     return res.ok;
   });
 }
@@ -295,7 +323,7 @@ test("fuzz: one missing symbol and one repair symbol never fail", () => {
   for (let t = 0; t < 2000; t++) assert.deepEqual(trial(r, 1 + r.int(200), 1, [0]), [true]);
 });
 
-test("fuzz: with exactly e >= 2 repair symbols about 1 in 255 fail; e + 1 to e + 3 recover the data; e + 2 never fails", (t) => {
+test("fuzz: with exactly e >= 2 repair symbols about 1 in 255 fail; ok always returns the data; e + 2 never fails", (t) => {
   const r = rand(2);
   let fails = 0;
   for (let t = 0; t < 10000; t++) {
@@ -309,6 +337,15 @@ test("fuzz: with exactly e >= 2 repair symbols about 1 in 255 fail; e + 1 to e +
   assert.ok(fails >= 20 && fails <= 60, `${fails} failures in 10000`);
 });
 
+test("fuzz at large e (40 to 60): ok always returns the data, e + 2 never fails", () => {
+  const r = rand(3);
+  for (let t = 0; t < 300; t++) {
+    const e = 40 + r.int(21);
+    const k = e + r.int(MAX_N - 2 * e - 1);
+    assert.equal(trial(r, k, e, [0, 2])[1], true, `t=${t}: k=${k} e=${e}, e + 2 failed`);
+  }
+});
+
 test("decoder: data that doesn't decode is a failure, not an exception; bad lengths throw", () => {
   const source = Array.from({ length: 10 }, (_, i) => new Uint8Array(16).fill(i + 1));
   const repair = encodeSwif(source, 4);
@@ -320,7 +357,7 @@ test("decoder: data that doesn't decode is a failure, not an exception; bad leng
   assert.equal(recoverSymbolsSwif(10, src, new Map([[0, repair[0]], [-1, repair[1]]])).ok, false);
   const all = recoverSymbolsSwif(10, new Map(source.map((s, i) => [i, s])), new Map());
   assert.ok(all.ok);
-  assert.deepEqual(all.value, source);
+  sameSymbols(all.value, source);
   assert.throws(() => recoverSymbolsSwif(10, src, new Map([[0, repair[0]], [1, new Uint8Array(15)]])), RangeError);
   assert.throws(() => recoverSymbolsSwif(10, new Map([...src, [9, new Uint8Array(15)]]), new Map()), RangeError);
   assert.throws(() => recoverSymbolsSwif(0, src, new Map()), RangeError);
@@ -333,7 +370,7 @@ test("decoder: a repair key above 255 is used with its own coefficient row", () 
   source.forEach((s, i) => { for (let p = 0; p < 4; p++) sym[p] ^= mul(row[i], s[p]); });
   const res = recoverSymbolsSwif(3, new Map([[0, source[0]], [2, source[2]]]), new Map([[1000, sym]]));
   assert.ok(res.ok);
-  assert.deepEqual(res.value, source);
+  sameSymbols(res.value, source);
 });
 
 test("decoder: repair symbols are taken in ascending index, so a corrupted one beyond the e kept is not used", () => {
@@ -345,5 +382,5 @@ test("decoder: repair symbols are taken in ascending index, so a corrupted one b
   const descending = new Map([5, 4, 3, 2, 1, 0].map((j) => [j, repair[j]]));
   const res = recoverSymbolsSwif(30, src, descending);
   assert.ok(res.ok);
-  assert.deepEqual(res.value, source);
+  sameSymbols(res.value, source);
 });
