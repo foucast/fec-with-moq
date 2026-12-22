@@ -10,7 +10,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { MAX_REPAIR_KEY, swifCoef, swifCoefs } from "../src/swif.ts";
+import { MAX_REPAIR_KEY, swifCoef, swifCoefRow } from "../src/swif.ts";
 import { TinyMT32 } from "../src/tinymt32.ts";
 
 const load = (f: string) => JSON.parse(readFileSync(new URL(f, import.meta.url), "utf8"));
@@ -57,7 +57,7 @@ const coefCases: CoefCase[] = coefsVectors.coefficients.cases;
 for (const c of coefCases) {
   test(`swif-coefs-vectors.json coefficients: key ${c.key}, k = ${c.k}`, () => {
     // The vectors are generated from the Python reference implementation (fecmoq) by scripts/fec_swif_vectors.py (foucast/fec-with-moq 3d690a3).
-    assert.deepEqual(Array.from(swifCoefs(c.key, c.k)), c.coefficients);
+    assert.deepEqual(Array.from(swifCoefRow(c.key, c.k)), c.coefficients);
     if (c.key < 256) assert.deepEqual(Array.from({ length: c.k }, (_, i) => swifCoef(c.key, i)), c.coefficients);
   });
 }
@@ -66,9 +66,9 @@ test("coefficients: for every key of swif-coefs-vectors.json, a shorter k is a p
   // The vectors are generated from the Python reference implementation (fecmoq) by scripts/fec_swif_vectors.py (foucast/fec-with-moq 3d690a3).
   for (const key of new Set(coefCases.map((c) => c.key))) {
     const rows = coefCases.filter((c) => c.key === key);
-    const longest = swifCoefs(key, Math.max(...rows.map((r) => r.k)));
+    const longest = swifCoefRow(key, Math.max(...rows.map((r) => r.k)));
     for (const r of rows) {
-      assert.deepEqual(swifCoefs(key, r.k), longest.subarray(0, r.k), `key ${key}, k = ${r.k}`);
+      assert.deepEqual(swifCoefRow(key, r.k), longest.subarray(0, r.k), `key ${key}, k = ${r.k}`);
       assert.deepEqual(r.coefficients, Array.from(longest.subarray(0, r.k)), `key ${key}, k = ${r.k}`);
     }
   }
@@ -85,29 +85,29 @@ const RFC8681_RAND256_SEED1 = [
 ];
 
 test("coefficients: repair key 1 equals RFC 8681 Appendix A, Figure 9", () => {
-  assert.deepEqual(Array.from(swifCoefs(1, 50)), RFC8681_RAND256_SEED1);
+  assert.deepEqual(Array.from(swifCoefRow(1, 50)), RFC8681_RAND256_SEED1);
 });
 
 test("coefficients: every row of the 256 x 256 table is the same key's row, with no 0", () => {
   for (let j = 0; j < 256; j++) {
-    const row = swifCoefs(j, 256);
+    const row = swifCoefRow(j, 256);
     for (let i = 0; i < 256; i++) {
       assert.notEqual(row[i], 0, `j=${j}, i=${i}`);
       if (swifCoef(j, i) !== row[i]) assert.fail(`j=${j}, i=${i}: table ${swifCoef(j, i)}, row ${row[i]}`);
     }
-    for (const k of [1, 2, 17, 130, 255]) assert.deepEqual(swifCoefs(j, k), row.subarray(0, k), `j=${j}, k = ${k}`);
+    for (const k of [1, 2, 17, 130, 255]) assert.deepEqual(swifCoefRow(j, k), row.subarray(0, k), `j=${j}, k = ${k}`);
   }
 });
 
 test("coefficients: no 0 for the larger repair keys either", () => {
   for (const key of [256, 1000, 4096, 40000, MAX_REPAIR_KEY]) {
-    assert.equal(swifCoefs(key, 256).every((c) => c !== 0), true, `key ${key}`);
+    assert.equal(swifCoefRow(key, 256).every((c) => c !== 0), true, `key ${key}`);
   }
 });
 
 test("coefficients: out-of-range keys, k and indices are refused", () => {
-  for (const key of [-1, MAX_REPAIR_KEY + 1, 0.5]) assert.throws(() => swifCoefs(key, 1), RangeError);
-  for (const k of [-1, 257, 1.5]) assert.throws(() => swifCoefs(0, k), RangeError);
+  for (const key of [-1, MAX_REPAIR_KEY + 1, 0.5]) assert.throws(() => swifCoefRow(key, 1), RangeError);
+  for (const k of [-1, 257, 1.5]) assert.throws(() => swifCoefRow(0, k), RangeError);
   for (const [j, i] of [[256, 0], [0, 256], [-1, 0], [0, -1], [0.5, 0]]) assert.throws(() => swifCoef(j, i), RangeError);
-  assert.equal(swifCoefs(0, 0).length, 0);
+  assert.equal(swifCoefRow(0, 0).length, 0);
 });
