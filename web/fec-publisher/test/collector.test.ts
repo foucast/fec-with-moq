@@ -117,6 +117,23 @@ test("codec 3: every datagram received is intact", () => {
   sameBytes(r.status === "intact" && r.objects, swifObjects, "object");
 });
 
+test("codec 3, per-rung object ids: an INDEXED repair datagram is placed by the global repair index it carries", () => {
+  // rung 2 sent as object ids 0..18 (the position in the rung) with the global repair index 19 + n in
+  // the payload; keyed by the object id, rung 2 would be decoded with rung 1's coefficients
+  const ds = swifDatagrams(0);
+  const lost = new Set([5, 40, 41, 77, 124]);
+  const c = new BlockCollector();
+  for (const d of ds) if (isSrc(d) && !lost.has(d.j)) c.add(d.track, d.group, d.object, d.payload);
+  ds.filter((d) => d.track === repairTrackName(2)).forEach((d, n) => {
+    const r = parseRepairObject(d.payload);
+    assert.equal(r.index, null);
+    c.add(d.track, d.group, n, packRepairObject(r.sizes, r.symbol, CODEC_SWIF, d.j));
+  });
+  const r = c.decode(0);
+  assert.equal(r.status, "recovered", r.status === "lost" ? r.reason : "");
+  sameBytes(r.status === "recovered" && r.objects, swifObjects, "object");
+});
+
 test("codec 2 source datagrams with codec 3 repair: the block is refused, not decoded", () => {
   const ds = swifDatagrams(0, 1, 2);
   for (const keep of [(d: Datagram) => !(isSrc(d) && d.j === 7), () => true]) {
