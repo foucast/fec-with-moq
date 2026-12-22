@@ -1,6 +1,7 @@
 // The receiving end of the FEC tracks, for checks: source and repair datagrams gathered per block
 // (the inverse of the schedule's address), then each block rebuilt with web/fec-decoder, with the code
-// its datagrams' codec names. A block whose datagrams carry more than one codec is not decoded.
+// its datagrams' codec names. Given the catalog's codec, a datagram of another codec is malformed;
+// without it, a block whose datagrams carry more than one codec is not decoded.
 
 import { coderFor, hasCoder } from "fec-decoder/src/coder.ts";
 import { fromSymbols, layoutBlock } from "fec-decoder/src/layout.ts";
@@ -17,15 +18,19 @@ export type BlockOutcome =
 export class BlockCollector {
   private readonly blocks = new Map<number, Pending>();
   private readonly bpg: number;
+  private readonly codec: number | undefined;
   malformed = 0;
 
-  constructor(blocksPerGroup = 1) {
+  /** codec: the wire codec id the catalog names; datagrams of another codec are counted as malformed. */
+  constructor(blocksPerGroup = 1, codec?: number) {
     this.bpg = blocksPerGroup;
+    this.codec = codec;
   }
 
   add(track: string, group: number, object: number, payload: Uint8Array): void {
     let r;
     try { r = parseRepairObject(payload); } catch { this.malformed++; return; }
+    if (this.codec !== undefined && r.codec !== this.codec) { this.malformed++; return; }
     const j = this.bpg === 1 ? object : object % OBJECT_STRIDE;
     const b = this.bpg === 1 ? group : group * this.bpg + Math.floor(object / OBJECT_STRIDE);
     let p = this.blocks.get(b);
