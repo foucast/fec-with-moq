@@ -4,7 +4,11 @@ Copyright 2026 Marc E. Fiuczynski
 Much of this code was written with Claude (Anthropic), working under my direction.
 
 This product includes software from the SWiF Codec IETF Hackathon project
-(vendor/swif-codec), distributed under the Simplified BSD license:
+(vendor/swif-codec), distributed under the Simplified BSD license. Its TinyMT32
+(derived from the reference implementation by Mutsuo Saito and Makoto Matsumoto,
+Hiroshima University, RFC 8682) and its coding-coefficient generation (RFC 8681)
+are ported to TypeScript in web/fec-decoder/src/tinymt32.ts and swif.ts, under
+the same license:
 
 Copyright (c) 2019 IETF Trust and the persons identified as authors of the code.
 All rights reserved.
