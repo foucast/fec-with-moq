@@ -3,6 +3,7 @@
 // its datagrams' codec names. Given the catalog's codec, a datagram of another codec is malformed;
 // without it, a block whose datagrams carry more than one codec is not decoded.
 
+import { xFecCodec } from "fec-decoder/src/catalog.ts";
 import { coderFor, hasCoder } from "fec-decoder/src/coder.ts";
 import { fromSymbols, layoutBlock } from "fec-decoder/src/layout.ts";
 import { OBJECT_STRIDE } from "fec-decoder/src/schedule.ts";
@@ -62,6 +63,17 @@ export class BlockCollector {
     if (!r.ok) return { ...base, status: "lost", reason: r.reason };
     return { ...base, status: p.source.size >= lay.k ? "intact" : "recovered", objects: fromSymbols(lay, r.value) };
   }
+}
+
+/**
+ * The collector for a catalog's FEC source track: it decodes with the code x-fec names and counts a
+ * datagram of another codec as malformed. Refused when x-fec names no code decoded here.
+ */
+export function catalogCollector(xfec: { scheme?: unknown; codec?: unknown }, blocksPerGroup: number):
+    { collector: BlockCollector; codec: number } | { refused: string } {
+  const codec = xFecCodec(xfec);
+  if (codec === undefined) return { refused: `scheme ${xfec.scheme} codec ${xfec.codec} is not a code decoded here` };
+  return { collector: new BlockCollector(blocksPerGroup, codec), codec };
 }
 
 export interface Arrival { track: string; block: number; at: number }

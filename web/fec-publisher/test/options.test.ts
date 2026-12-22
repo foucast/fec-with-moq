@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { parseArgs } from "node:util";
 import { fetchWindowBlocks } from "../src/history.ts";
-import { fetchError, fetchOptions, pacingError, PUBLISHER_OPTIONS } from "../src/options.ts";
+import { coderError, fetchError, fetchOptions, pacingError, PUBLISHER_OPTIONS } from "../src/options.ts";
 import { FETCH_SHARE, FETCH_WINDOW_S } from "../src/publisher.ts";
 
 test("pacing is on by default, and 0 still turns it off", () => {
@@ -73,4 +73,10 @@ test("--fetch-kbps, when given, overrides the share; the share is still checked"
 test("--coder: Reed-Solomon (isal) by default, swif when asked", () => {
   assert.equal(parse([]).coder, "isal");
   assert.equal(parse(["--coder", "swif"]).coder, "swif");
+});
+
+test("--coder: only isal and swif are accepted", () => {
+  assert.equal(coderError("isal"), undefined);
+  assert.equal(coderError("swif"), undefined);
+  for (const bad of ["zfec", "rs", "SWIF", "", "toString", "__proto__"]) assert.match(coderError(bad)!, /^--coder .*: isal \(Reed-Solomon\) or swif$/);
 });

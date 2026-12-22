@@ -216,6 +216,7 @@ export class FecPublisher {
   done: Promise<void> = Promise.resolve();
 
   constructor(o: PublisherOptions) {
+    if (o.coder !== undefined && !Object.hasOwn(FEC_CODERS, o.coder)) throw new RangeError(`unknown coder ${o.coder}`);
     this.o = o;
     this.log = o.log ?? ((l) => console.log(l));
     this.tracks = [CATALOG_TRACK, ...(o.plain ? [o.plain] : []), SOURCE_TRACK, ...o.rungs.map((_, r) => repairTrackName(r + 1))];

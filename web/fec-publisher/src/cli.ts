@@ -5,14 +5,12 @@
 
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
-import { catalogJson, FEC_CODERS, type CoderName } from "fec-decoder/src/catalog.ts";
-import { SYMBOL_SIZE } from "fec-decoder/src/layout.ts";
-import { OBJECT_STRIDE } from "fec-decoder/src/schedule.ts";
+import type { CoderName } from "fec-decoder/src/catalog.ts";
 import { MediaBlocks } from "./media.ts";
 import { readVideoTrack } from "./mp4.ts";
-import { blockLimitErrors, sourceDropper, SOURCE_TRACK } from "./producer.ts";
+import { blockLimitErrors, fecCatalog, sourceDropper } from "./producer.ts";
 import { FecPublisher } from "./publisher.ts";
-import { fetchError, fetchOptions, pacingError, PUBLISHER_OPTIONS } from "./options.ts";
+import { coderError, fetchError, fetchOptions, pacingError, PUBLISHER_OPTIONS } from "./options.ts";
 
 const { values: a } = parseArgs({ options: PUBLISHER_OPTIONS, allowNegative: true });
 if (!a.url || !a.ns || !a.media) {
@@ -32,7 +30,8 @@ if (paceWhy) refuse(paceWhy);
 const fetchOpts = fetchOptions(a);
 const fetchWhy = fetchError(fetchOpts);
 if (fetchWhy) refuse(fetchWhy);
-if (!Object.hasOwn(FEC_CODERS, a.coder)) refuse(`--coder ${a.coder}: isal (Reed-Solomon) or swif`);
+const coderWhy = coderError(a.coder);
+if (coderWhy) refuse(coderWhy);
 const coder = a.coder as CoderName;
 const track = readVideoTrack(new Uint8Array(readFileSync(a.media)));
 let media!: MediaBlocks;
@@ -41,10 +40,7 @@ catch (e) { refuse((e as Error).message); }
 // Every block of the clip, before anything is sent: a block that can't be packed would stop the run.
 const limits = blockLimitErrors(media.blocks.map((_, b) => media.objects(b, Date.now() * 1000)), rungs);
 if (limits.length) refuse(`${limits.length} block(s) can't be sent:\n  ${limits.slice(0, 10).join("\n  ")}`);
-const catalog = catalogJson(media.catalogMedia(), {
-  nObjects: n, gapS, rungs, symbolSize: SYMBOL_SIZE, source: SOURCE_TRACK, objectStride: OBJECT_STRIDE,
-  plain: a["plain-track"] || null, coder,
-});
+const catalog = fecCatalog(media.catalogMedia(), { nObjects: n, gapS, rungs, plain: a["plain-track"] || null, coder });
 const say = (l: string) => console.log(`${new Date().toISOString()} ${l}`);
 say(`MEDIA ${a.media}: ${media.blocks.length} blocks of ${n}, ${media.blocksPerGroup} per group, codec ${track.codec} `
   + `${track.width}x${track.height}@${track.fps}; catalog ${catalog.length} B; coder ${coder}; rungs [${rungs}]; drop-src ${a["drop-src"]}; pace source ${a["pace-source"]} repair ${a["pace-repair"]}`);
