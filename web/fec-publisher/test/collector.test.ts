@@ -1,10 +1,17 @@
-// Which blocks subscribe-check counts after a late join.
+// Which blocks subscribe-check counts after a late join; and the collector decoding each block with the
+// code its datagrams' codec names, on block 0 of the arm-B blocks of swif-vectors.json (k = 125).
 //
 //   node --test test/collector.test.ts
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { countedBlocks, leastLastBlock, type Arrival } from "../src/collector.ts";
+import { layoutBlock, toSymbols } from "fec-decoder/src/layout.ts";
+import { repairObjects, repairTrackName, rungSlices, sourceObjects } from "fec-decoder/src/schedule.ts";
+import { encodeSwif } from "fec-decoder/src/swif.ts";
+import { CODEC_SWIF, CODEC_ZFEC, packRepairObject, parseRepairObject } from "fec-decoder/src/wire.ts";
+import { BlockCollector, countedBlocks, leastLastBlock, type Arrival } from "../src/collector.ts";
+import { SOURCE_TRACK } from "../src/producer.ts";
 
 const span = (track: string, from: number, to: number, at: number): Arrival[] =>
   Array.from({ length: to - from + 1 }, (_, i) => ({ track, block: from + i, at }));
@@ -33,4 +40,88 @@ test("leastLastBlock: 32 s at 0.2 s a block from the first block after SUBSCRIBE
   const arrivals = [...span("src", 10, 11, 5), ...span("src", 12, 200, 20)];
   assert.equal(leastLastBlock(arrivals, 10, 32, 0.2), 12 + 152 - 3);
   assert.equal(leastLastBlock(span("src", 1, 9, 5), 10, 32, 0.2), undefined);
+});
+
+// The vectors are generated from the Python reference implementation (fecmoq) by scripts/fec_vectors.py (foucast/fec-with-moq 3d690a3).
+const swifBlock = (JSON.parse(readFileSync(new URL("../../fec-decoder/test/swif-vectors.json", import.meta.url), "utf8")) as
+  { blocks: { k: number; sizes: number[]; objects: string[]; repair_objects: string[] }[] }).blocks[2];
+const swifObjects = swifBlock.objects.map((s) => new Uint8Array(Buffer.from(s, "base64")));
+
+interface Datagram { track: string; group: number; object: number; payload: Uint8Array; j: number }
+
+// Block b's codec 3 datagrams as the schedule writes them, three rungs of 0.15; j is the source symbol
+// index on src and the global repair index on a rung.
+function swifDatagrams(b: number, bpg = 1, srcCodec = CODEC_SWIF): Datagram[] {
+  const lay = layoutBlock(swifBlock.sizes);
+  const slices = rungSlices(lay.k, [0.15, 0.15, 0.15]);
+  const repair = encodeSwif(toSymbols(lay, swifObjects), slices.at(-1)!.stop);
+  const vector = swifBlock.repair_objects.map((s) => parseRepairObject(new Uint8Array(Buffer.from(s, "base64"))).symbol);
+  assert.deepEqual(repair, vector.slice(0, repair.length));
+  return [
+    ...sourceObjects(b, swifObjects, bpg, srcCodec).map((x, j) => ({ track: SOURCE_TRACK, ...x, j })),
+    ...slices.flatMap((sl, r) => repairObjects(b, sl, swifBlock.sizes, repair, bpg, CODEC_SWIF)
+      .map((x, n) => ({ track: repairTrackName(r + 1), ...x, j: sl.start + n }))),
+  ];
+}
+
+function collect(ds: Datagram[], keep: (d: Datagram) => boolean, bpg = 1): BlockCollector {
+  const c = new BlockCollector(bpg);
+  for (const d of ds) if (keep(d)) c.add(d.track, d.group, d.object, d.payload);
+  return c;
+}
+
+const isSrc = (d: Datagram) => d.track === SOURCE_TRACK;
+
+test("codec 3: exactly as many repair symbols as lost ones is lost when they don't decode, one more recovers", () => {
+  // lost source symbols 91 and 123 with repair 0 and 1 fail, with 0, 1 and 2 succeed (confirmed with the
+  // Python reference decoder, fecmoq SwifCoder.decode, foucast/fec-with-moq 3d690a3)
+  const ds = swifDatagrams(0);
+  const lostSrc = (d: Datagram) => isSrc(d) && (d.j === 91 || d.j === 123);
+  const two = collect(ds, (d) => !lostSrc(d) && (isSrc(d) || d.j < 2)).decode(0);
+  assert.equal(two.status, "lost");
+  assert.equal(two.repair, 2);
+  assert.equal(two.source, swifBlock.k - 2);
+  const three = collect(ds, (d) => !lostSrc(d) && (isSrc(d) || d.j < 3)).decode(0);
+  assert.equal(three.status, "recovered");
+  assert.deepEqual(three.status === "recovered" && three.objects, swifObjects);
+});
+
+for (const bpg of [1, 10]) {
+  test(`codec 3, ${bpg} block(s) a group: rung 2 alone recovers, each symbol decoded with its global repair index`, () => {
+    const b = 13;
+    const ds = swifDatagrams(b, bpg);
+    const lost = new Set([5, 40, 41, 77, 124]);
+    const c = collect(ds, (d) => (isSrc(d) && !lost.has(d.j)) || d.track === repairTrackName(2), bpg);
+    assert.deepEqual(c.blockIds(), [b]);
+    const r = c.decode(b);
+    assert.equal(r.status, "recovered", r.status === "lost" ? r.reason : "");
+    assert.deepEqual(r.status === "recovered" && r.objects, swifObjects);
+  });
+}
+
+test("codec 3: every datagram received is intact", () => {
+  const r = collect(swifDatagrams(0), () => true).decode(0);
+  assert.equal(r.status, "intact");
+  assert.deepEqual(r.status === "intact" && r.objects, swifObjects);
+});
+
+test("codec 2 source datagrams with codec 3 repair: the block is refused, not decoded", () => {
+  const ds = swifDatagrams(0, 1, 2);
+  for (const keep of [(d: Datagram) => !(isSrc(d) && d.j === 7), () => true]) {
+    const c = collect(ds, keep);
+    assert.equal(c.malformed, 0);
+    const r = c.decode(0);
+    assert.equal(r.status, "lost");
+    assert.match(r.status === "lost" ? r.reason : "", /codecs 2, 3 in one block/);
+  }
+});
+
+test("a codec 1 (zfec) block is refused, not decoded", () => {
+  const sizes = [700, 900];
+  const c = new BlockCollector();
+  c.add(SOURCE_TRACK, 0, 0, packRepairObject(sizes, new Uint8Array(1100), CODEC_ZFEC));
+  c.add(repairTrackName(1), 0, 0, packRepairObject(sizes, new Uint8Array(1100), CODEC_ZFEC));
+  const r = c.decode(0);
+  assert.equal(r.status, "lost");
+  assert.match(r.status === "lost" ? r.reason : "", /codec 1 has no decoder/);
 });

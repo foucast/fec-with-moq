@@ -1,13 +1,14 @@
 // The receiving end of the FEC tracks, for checks: source and repair datagrams gathered per block
-// (the inverse of the schedule's address), then each block rebuilt with web/fec-decoder.
+// (the inverse of the schedule's address), then each block rebuilt with web/fec-decoder, with the code
+// its datagrams' codec names. A block whose datagrams carry more than one codec is not decoded.
 
-import { recoverSymbols } from "fec-decoder/src/decoder.ts";
+import { coderFor, hasCoder } from "fec-decoder/src/coder.ts";
 import { fromSymbols, layoutBlock } from "fec-decoder/src/layout.ts";
 import { OBJECT_STRIDE } from "fec-decoder/src/schedule.ts";
 import { parseRepairObject } from "fec-decoder/src/wire.ts";
 import { SOURCE_TRACK } from "./producer.ts";
 
-interface Pending { sizes: number[]; source: Map<number, Uint8Array>; repair: Map<number, Uint8Array> }
+interface Pending { sizes: number[]; codecs: Set<number>; source: Map<number, Uint8Array>; repair: Map<number, Uint8Array> }
 
 export type BlockOutcome =
   | { block: number; status: "intact" | "recovered"; k: number; source: number; repair: number; objects: Uint8Array[] }
@@ -28,7 +29,8 @@ export class BlockCollector {
     const j = this.bpg === 1 ? object : object % OBJECT_STRIDE;
     const b = this.bpg === 1 ? group : group * this.bpg + Math.floor(object / OBJECT_STRIDE);
     let p = this.blocks.get(b);
-    if (!p) this.blocks.set(b, p = { sizes: r.sizes, source: new Map(), repair: new Map() });
+    if (!p) this.blocks.set(b, p = { sizes: r.sizes, codecs: new Set(), source: new Map(), repair: new Map() });
+    p.codecs.add(r.codec);
     (track === SOURCE_TRACK ? p.source : p.repair).set(j, r.symbol);
   }
 
@@ -46,7 +48,10 @@ export class BlockCollector {
     if (!p) throw new RangeError(`no datagram of block ${b}`);
     const lay = layoutBlock(p.sizes);
     const base = { block: b, k: lay.k, source: p.source.size, repair: p.repair.size };
-    const r = recoverSymbols(lay.k, p.source, p.repair);
+    const [codec, ...more] = p.codecs;
+    if (more.length) return { ...base, status: "lost", reason: `datagrams of codecs ${[...p.codecs].join(", ")} in one block` };
+    if (!hasCoder(codec)) return { ...base, status: "lost", reason: `codec ${codec} has no decoder here` };
+    const r = coderFor(codec).recover(lay.k, p.source, p.repair);
     if (!r.ok) return { ...base, status: "lost", reason: r.reason };
     return { ...base, status: p.source.size >= lay.k ? "intact" : "recovered", objects: fromSymbols(lay, r.value) };
   }
