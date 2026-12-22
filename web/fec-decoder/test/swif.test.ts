@@ -133,8 +133,7 @@ test("coefficients: out-of-range keys, k and indices are refused", () => {
   assert.equal(swifCoefRow(0, 0).length, 0);
 });
 
-// wire.ts packs codecs 1 and 2 only; a codec 3 object has the same layout with 3 in the low 7 bits
-// of the first byte.
+// A codec 3 repair object, plain or INDEXED.
 function packSwif(sizes: number[], symbol: Uint8Array, index: number | null = null): Uint8Array {
   return packRepairObject(sizes, symbol, CODEC_SWIF, index);
 }

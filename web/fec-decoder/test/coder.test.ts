@@ -18,6 +18,18 @@ import { CODEC_ISAL, CODEC_SWIF, CODEC_ZFEC, packRepairObject, parseRepairObject
 const load = (f: string) => JSON.parse(readFileSync(new URL(f, import.meta.url), "utf8"));
 const bytes = (s: string) => new Uint8Array(Buffer.from(s, "base64"));
 
+// Byte lists compared one by one: a mismatch names the first differing list and byte, instead of a
+// diff of whole blocks.
+function sameBytes(actual: Uint8Array[] | false, expected: Uint8Array[], what = "") {
+  assert.ok(actual, `${what} missing`);
+  assert.equal(actual.length, expected.length, `${what} count`);
+  actual.forEach((a, i) => {
+    if (a.length !== expected[i].length) assert.fail(`${what} ${i}: ${a.length} B, expected ${expected[i].length} B`);
+    const p = a.findIndex((x, q) => x !== expected[i][q]);
+    if (p >= 0) assert.fail(`${what} ${i}, byte ${p}: ${a[p]}, expected ${expected[i][p]}`);
+  });
+}
+
 interface DecodeCase { name: string; missing_symbols: number[]; repair_available: number[]; expect: "ok" | "fail";
   lost_objects?: number[] }
 interface Block { name: string; k: number; m: number; symbol_size: number; sizes: number[]; objects: string[];
@@ -61,12 +73,13 @@ test("coderFor: a codec with no coder here throws; hasCoder says which have one"
 for (const [codec, blocks] of [[CODEC_SWIF, swif], [CODEC_ISAL, isal]] as const) {
   for (const b of blocks) for (const c of b.cases.filter((c) => c.lost_objects)) {
     test(`decodeBlock, codec ${codec}, ${b.name} (${c.name}): ${c.expect}`, () => {
-      // The vectors are generated from the Python reference implementation (fecmoq) by scripts/fec_vectors.py (foucast/fec-with-moq 3d690a3).
+      // The vectors are generated from the Python reference implementation (fecmoq) by scripts/fec_vectors.py
+      // (foucast/fec-with-moq: swif-vectors.json at 3d690a3, vectors.json at 7f0cef9).
       const { objects, block } = input(b, c.lost_objects!, c.repair_available);
       assert.ok([...block.repair.values()].every((p) => parseRepairObject(p).codec === codec));
       const r = decodeBlock(block);
       assert.equal(r.ok ? "ok" : "fail", c.expect, r.ok ? "" : r.reason);
-      if (r.ok) assert.deepEqual(r.value, objects);
+      if (r.ok) sameBytes(r.value, objects, "object");
     });
   }
 }
@@ -107,7 +120,7 @@ test("decodeBlock: repair objects of two codecs in one block are refused, in eit
   for (const [codec, rep] of [[CODEC_ISAL, rs], [CODEC_SWIF, rl]] as const) {
     const r = decodeBlock({ sizes, objects: received, repair: new Map(rep.map((s, j) => [j, packRepairObject(sizes, s, codec)])) });
     assert.ok(r.ok, r.ok ? "" : r.reason);
-    assert.deepEqual(r.value, objects);
+    sameBytes(r.value, objects, `codec ${codec} object`);
   }
 });
 
@@ -136,5 +149,5 @@ test("decodeBlock, codec 3: INDEXED repair objects keyed by their position in th
   const r = decodeBlock({ sizes: b.sizes, objects: new Map(objects.map((o, i) => [i, o] as const).filter(([i]) => i !== 1 && i !== 2)),
     repair, symbolSize: b.symbol_size });
   assert.ok(r.ok, r.ok ? "" : r.reason);
-  assert.deepEqual(r.value, objects);
+  sameBytes(r.value, objects, "object");
 });
