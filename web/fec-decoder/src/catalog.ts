@@ -1,7 +1,17 @@
 // The three-track MSF catalog (draft-02) and its exact bytes: a plain LOC track, the x-fec-source
-// track and the x-fec-repair rungs, the FEC parameters in packagingMetadata.
+// track and the x-fec-repair rungs, the FEC parameters in packagingMetadata. The code is named by
+// `scheme` in both, and by its wire codec id in x-fec only.
 
 import { roundHalfEven } from "./schedule.ts";
+import { CODEC_ISAL, CODEC_SWIF } from "./wire.ts";
+
+/** Each coder's catalog scheme and wire codec id. */
+export const FEC_CODERS = {
+  isal: { scheme: "rs-cauchy-gf256", codec: CODEC_ISAL },
+  swif: { scheme: "rlc-gf256", codec: CODEC_SWIF },
+} as const;
+
+export type CoderName = keyof typeof FEC_CODERS;
 
 export interface CatalogMedia {
   codec: string;
@@ -20,6 +30,8 @@ export interface CatalogOptions {
   objectStride?: number;
   plain?: string | null;
   generatedAt?: number;
+  /** The FEC code, Reed-Solomon by default. */
+  coder?: CoderName;
 }
 
 export type CatalogTrack = Record<string, unknown> & { name: string; packaging: string; isLive: boolean };
@@ -34,16 +46,18 @@ export interface Catalog {
 const FLOAT_KEYS = new Set(["framerate", "blockSeconds", "rungFractions"]);
 
 export function catalog(media: CatalogMedia, o: CatalogOptions): Catalog {
-  const { nObjects, gapS, rungs, symbolSize, source = "src", objectStride = 256, plain = "video" } = o;
+  const { nObjects, gapS, rungs, symbolSize, source = "src", objectStride = 256, plain = "video", coder = "isal" } = o;
+  if (!Object.hasOwn(FEC_CODERS, coder)) throw new RangeError(`unknown coder ${coder}`);
+  const { scheme, codec } = FEC_CODERS[coder];
   const rungNames = rungs.map((_, r) => `rep${r + 1}`);
   const fps = roundHalfEvenTo(nObjects / gapS, 3);
   const fec = {
-    scheme: "rs-cauchy-gf256", codec: 2, symbolSize, blockObjects: nObjects, blockSeconds: gapS, rungs: rungNames,
+    scheme, codec, symbolSize, blockObjects: nObjects, blockSeconds: gapS, rungs: rungNames,
     rungFractions: [...rungs], objectFormat: "props_len:u16|properties|payload",
     blocksPerGroup: media.blocksPerGop, objectStride,
   };
   const meta: Record<string, string | number> = {
-    scheme: "rs-cauchy-gf256", symbolSize, blockObjects: nObjects, blockSeconds: formatG(gapS),
+    scheme, symbolSize, blockObjects: nObjects, blockSeconds: formatG(gapS),
     blocksPerGroup: media.blocksPerGop, objectStride, rungs: rungs.length,
   };
   if (plain) meta.plainTrack = plain;
