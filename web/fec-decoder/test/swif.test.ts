@@ -1,6 +1,7 @@
 // The random linear code of codec 3: TinyMT32 against RFC 8682 Section 2.3 and the reference
 // outputs in swif-coefs-vectors.json; the coding coefficients against the same file, their prefix
-// property and that none is 0.
+// property and that none is 0; the encoder against swif-encoder-vectors.json and the blocks of the
+// other two files, byte for byte.
 //
 // swif-coefs-vectors.json holds the 30-case coefficient set (keys 0, 1, 2, 255, 1000; k up to 256). The
 // generator now copies a 20-case golden set (keys 0 to 3, k up to 130), which agrees on the 15 cases they share.
@@ -10,11 +11,19 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { MAX_REPAIR_KEY, swifCoef, swifCoefRow } from "../src/swif.ts";
+import { mul } from "../src/gf256.ts";
+import { layoutBlock, SYMBOL_SIZE, toSymbols } from "../src/layout.ts";
+import { encodeSwif, MAX_REPAIR_KEY, swifCoef, swifCoefRow } from "../src/swif.ts";
 import { TinyMT32 } from "../src/tinymt32.ts";
+import { CODEC_ISAL, INDEXED, packRepairObject } from "../src/wire.ts";
 
 const load = (f: string) => JSON.parse(readFileSync(new URL(f, import.meta.url), "utf8"));
+const bytes = (s: string) => new Uint8Array(Buffer.from(s, "base64"));
 const coefsVectors = load("./swif-coefs-vectors.json");
+const encoderVectors = load("./swif-encoder-vectors.json");
+const swifVectors = load("./swif-vectors.json");
+
+const CODEC_SWIF = 3;
 
 const draw = (seed: number, n: number) => {
   const prng = new TinyMT32(seed);
@@ -110,4 +119,88 @@ test("coefficients: out-of-range keys, k and indices are refused", () => {
   for (const k of [-1, 257, 1.5]) assert.throws(() => swifCoefRow(0, k), RangeError);
   for (const [j, i] of [[256, 0], [0, 256], [-1, 0], [0, -1], [0.5, 0]]) assert.throws(() => swifCoef(j, i), RangeError);
   assert.equal(swifCoefRow(0, 0).length, 0);
+});
+
+// wire.ts packs codecs 1 and 2 only; a codec 3 object has the same layout with 3 in the low 7 bits
+// of the first byte.
+function packSwif(sizes: number[], symbol: Uint8Array, index: number | null = null): Uint8Array {
+  const p = packRepairObject(sizes, symbol, CODEC_ISAL, index);
+  p[0] = (p[0] & INDEXED) | CODEC_SWIF;
+  return p;
+}
+
+interface EncoderCase { name: string; k: number; m: number; symbol_size: number; sizes: number[]; padding: number;
+  objects: string[]; repair: string[]; packed: string[]; packed_indexed: string[] }
+const encoderCases: EncoderCase[] = encoderVectors.cases;
+
+test("swif-encoder-vectors.json: codec swif, and the edge cases are there", () => {
+  // The vectors are generated from the Python reference implementation (fecmoq) by scripts/fec_encoder_vectors.py (foucast/fec-with-moq 3d690a3).
+  assert.equal(encoderVectors.codec, "swif");
+  const has = (f: (c: EncoderCase) => boolean) => encoderCases.some(f);
+  assert.ok(has((c) => c.k === 1), "k = 1");
+  assert.ok(has((c) => c.m === 0), "m = 0");
+  assert.ok(has((c) => c.k + c.m === 256), "k + m = 256");
+  assert.ok(has((c) => c.sizes.length === 255), "255 objects");
+  assert.ok(has((c) => c.sizes.includes(65535)), "an object of 65535 B");
+});
+
+for (const c of encoderCases) {
+  test(`swif-encoder-vectors.json ${c.name}: repair, packed and packed_indexed`, () => {
+    // The vectors are generated from the Python reference implementation (fecmoq) by scripts/fec_encoder_vectors.py (foucast/fec-with-moq 3d690a3).
+    const lay = layoutBlock(c.sizes, c.symbol_size);
+    assert.equal(lay.k, c.k);
+    assert.equal(lay.k * c.symbol_size - c.sizes.reduce((a, s) => a + s, 0), c.padding);
+    const repair = encodeSwif(toSymbols(lay, c.objects.map(bytes)), c.m);
+    assert.deepEqual(repair, c.repair.map(bytes));
+    assert.deepEqual(repair.map((r) => packSwif(c.sizes, r)), c.packed.map(bytes));
+    assert.deepEqual(repair.map((r, j) => packSwif(c.sizes, r, j)), c.packed_indexed.map(bytes));
+  });
+}
+
+interface CoefsBlock { name: string; k: number; m: number; sizes: number[]; objects: string[]; repair: string[];
+  repair_objects: string[] }
+for (const b of coefsVectors.blocks as CoefsBlock[]) {
+  test(`swif-coefs-vectors.json blocks ${b.name}: repair and repair objects`, () => {
+    // The vectors are generated from the Python reference implementation (fecmoq) by scripts/fec_swif_vectors.py (foucast/fec-with-moq 3d690a3).
+    const lay = layoutBlock(b.sizes, SYMBOL_SIZE);
+    assert.equal(lay.k, b.k);
+    const repair = encodeSwif(toSymbols(lay, b.objects.map(bytes)), b.m);
+    assert.deepEqual(repair, b.repair.map(bytes));
+    assert.deepEqual(repair.map((r, j) => packSwif(b.sizes, r, j)), b.repair_objects.map(bytes));
+  });
+}
+
+interface DecodeCase { name: string; missing_symbols: number[]; repair_available: number[]; expect: "ok" | "fail";
+  lost_objects?: number[] }
+interface SwifBlock { name: string; k: number; m: number; symbol_size: number; sizes: number[]; objects: string[];
+  repair_objects: string[]; cases: DecodeCase[] }
+const swifBlocks: SwifBlock[] = swifVectors.blocks;
+
+for (const b of swifBlocks) {
+  test(`swif-vectors.json ${b.name}: the encoder gives the repair objects`, () => {
+    // The vectors are generated from the Python reference implementation (fecmoq) by scripts/fec_vectors.py (foucast/fec-with-moq 3d690a3).
+    const lay = layoutBlock(b.sizes, b.symbol_size);
+    assert.equal(lay.k, b.k);
+    const repair = encodeSwif(toSymbols(lay, b.objects.map(bytes)), b.m);
+    const wire = b.repair_objects.map(bytes);
+    wire.forEach((p, j) => assert.deepEqual(p, packSwif(b.sizes, repair[j], p[0] & INDEXED ? j : null), `repair ${j}`));
+  });
+}
+
+test("encoder: repair symbol j doesn't depend on m; with k = 1 it is coef(j, 0) * source[0]", () => {
+  const source = Array.from({ length: 20 }, (_, i) => Uint8Array.from({ length: 50 }, (_, p) => (i * 31 + p * 7 + 1) & 0xff));
+  const big = encodeSwif(source, 30);
+  for (const m of [0, 1, 3, 7, 19]) assert.deepEqual(encodeSwif(source, m), big.slice(0, m));
+  const one = encodeSwif([source[3]], 4);
+  one.forEach((r, j) => assert.deepEqual(r, source[3].map((x) => mul(swifCoef(j, 0), x)), `j=${j}`));
+});
+
+test("encoder: bad parameters throw", () => {
+  const s = new Uint8Array(4);
+  assert.throws(() => encodeSwif([], 1), RangeError);
+  assert.throws(() => encodeSwif([s], -1), RangeError);
+  assert.throws(() => encodeSwif([s], 1.5), RangeError);
+  assert.throws(() => encodeSwif(Array(200).fill(s), 57), RangeError);
+  assert.throws(() => encodeSwif([s, new Uint8Array(5)], 1), RangeError);
+  assert.equal(encodeSwif(Array(255).fill(s), 1).length, 1);
 });
