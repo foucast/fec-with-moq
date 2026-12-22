@@ -9,8 +9,9 @@ import { test } from "node:test";
 import { layoutBlock, toSymbols } from "fec-decoder/src/layout.ts";
 import { repairObjects, repairTrackName, rungSlices, sourceObjects } from "fec-decoder/src/schedule.ts";
 import { encodeSwif } from "fec-decoder/src/swif.ts";
+import { encode } from "fec-decoder/src/encoder.ts";
 import { CODEC_SWIF, CODEC_ZFEC, packRepairObject, parseRepairObject } from "fec-decoder/src/wire.ts";
-import { BlockCollector, catalogCollector, countedBlocks, leastLastBlock, type Arrival } from "../src/collector.ts";
+import { BlockCollector, catalogCollector, countedBlocks, gather, leastLastBlock, type Arrival, type Received } from "../src/collector.ts";
 import { catalog } from "fec-decoder/src/catalog.ts";
 import { SOURCE_TRACK } from "../src/producer.ts";
 
@@ -146,7 +147,7 @@ test("codec 2 source datagrams with codec 3 repair: the block is refused, not de
   }
 });
 
-test("the catalog's codec 3: a datagram of another codec is malformed and dropped; the rest decodes", () => {
+test("the catalog's codec 3: a datagram of another codec is dropped and counted apart; the rest decodes", () => {
   const ds = swifDatagrams(0);
   const relabel = new Set([3, 50, 90]);
   const c = new BlockCollector(1, CODEC_SWIF);
@@ -156,20 +157,24 @@ test("the catalog's codec 3: a datagram of another codec is malformed and droppe
     q[0] = 2;
     c.add(d.track, d.group, d.object, q);
   }
-  assert.equal(c.malformed, relabel.size);
+  assert.equal(c.codecMismatch, relabel.size);
+  assert.equal(c.malformed, 0);
+  assert.match(c.codecFailure()!, /^3 datagram\(s\) of a codec other than the catalog's 3$/);
   const r = c.decode(0);
   assert.equal(r.status, "recovered", r.status === "lost" ? r.reason : "");
   sameBytes(r.status === "recovered" && r.objects, swifObjects, "object");
 });
 
-test("the catalog's codec 2 with codec 3 datagrams: every datagram is malformed, no block is gathered", () => {
+test("the catalog's codec 2 with codec 3 datagrams: every datagram is dropped, no block is gathered", () => {
   const ds = swifDatagrams(0);
   const c = collect(ds, () => true);
   const rs = new BlockCollector(1, 2);
   for (const d of ds) rs.add(d.track, d.group, d.object, d.payload);
-  assert.equal(rs.malformed, ds.length);
+  assert.equal(rs.codecMismatch, ds.length);
+  assert.equal(rs.malformed, 0);
   assert.deepEqual(rs.blockIds(), []);
-  assert.equal(c.malformed, 0);
+  assert.equal(c.codecMismatch, 0);
+  assert.equal(c.codecFailure(), undefined);
 });
 
 test("a codec 1 (zfec) block is refused, not decoded", () => {
@@ -188,14 +193,15 @@ const catalogCases = (JSON.parse(readFileSync(new URL("../../fec-decoder/test/ca
 const xfecOf = (tracks: { packaging: string; "x-fec"?: unknown }[]) =>
   tracks.find((t) => t.packaging === "x-fec-source")!["x-fec"] as Record<string, unknown>;
 
-test("catalogCollector: the reference catalogs give a codec 2 collector, which counts codec 3 datagrams as malformed", () => {
+test("catalogCollector: the reference catalogs give a codec 2 collector, which drops codec 3 datagrams", () => {
   const ds = swifDatagrams(0);
   for (const c of catalogCases) {
     const named = catalogCollector(xfecOf(JSON.parse(c.json).tracks), 1);
     assert.ok("collector" in named, "refused" in named ? named.refused : "");
     assert.equal(named.codec, 2);
     for (const d of ds.slice(0, 5)) named.collector.add(d.track, d.group, d.object, d.payload);
-    assert.equal(named.collector.malformed, 5);
+    assert.equal(named.collector.codecMismatch, 5);
+    assert.equal(named.collector.malformed, 0);
   }
 });
 
@@ -206,6 +212,7 @@ test("catalogCollector: a swif catalog gives a codec 3 collector that decodes th
   assert.equal(named.codec, 3);
   for (const d of swifDatagrams(0)) if (!(isSrc(d) && d.j === 9)) named.collector.add(d.track, d.group, d.object, d.payload);
   assert.equal(named.collector.malformed, 0);
+  assert.equal(named.collector.codecMismatch, 0);
   const r = named.collector.decode(0);
   assert.equal(r.status, "recovered", r.status === "lost" ? r.reason : "");
   sameBytes(r.status === "recovered" && r.objects, swifObjects, "object");
@@ -217,4 +224,70 @@ test("catalogCollector: a catalog naming no code decoded here is refused", () =>
     assert.ok("refused" in named, JSON.stringify(x));
     assert.match(named.refused, /is not a code decoded here/);
   }
+});
+
+// What arrived per track and per block, worked out the way subscribe-check did before codec checks:
+// every datagram counted. The reference for a run whose datagrams all carry the catalog's codec.
+function counted(ds: Received[], bpg: number) {
+  const counts: Record<string, number> = {};
+  const got = new Map<number, Record<string, number>>();
+  const arrivals: Arrival[] = [];
+  for (const { track, group, object, at } of ds) {
+    counts[track] = (counts[track] ?? 0) + 1;
+    const b = bpg === 1 ? group : group * bpg + Math.floor(object / 256);
+    arrivals.push({ track, block: b, at });
+    const g = got.get(b) ?? {};
+    g[track] = (g[track] ?? 0) + 1;
+    got.set(b, g);
+  }
+  return { counts, got, arrivals };
+}
+
+const received = (ds: Datagram[]): Received[] => ds.map((d, i) => ({ track: d.track, group: d.group, object: d.object, payload: d.payload, at: i }));
+
+for (const [bpg, codec] of [[1, CODEC_SWIF], [10, CODEC_SWIF], [1, undefined]] as const) {
+  test(`gather, ${bpg} block(s) a group, catalog codec ${codec ?? "none"}: every datagram of the catalog's codec counted as before`, () => {
+    const ds = received(swifDatagrams(13, bpg));
+    ds.push({ track: SOURCE_TRACK, group: ds[0].group, object: 200, payload: Uint8Array.of(9, 0), at: ds.length });   // doesn't parse
+    const c = new BlockCollector(bpg, codec);
+    assert.deepEqual(gather(c, ds, bpg), counted(ds, bpg));
+    assert.equal(c.malformed, 1);
+    assert.equal(c.codecMismatch, 0);
+    assert.equal(c.codecFailure(), undefined);
+  });
+}
+
+test("gather: under a Reed-Solomon catalog every datagram of a Reed-Solomon block is counted as before, no failure", () => {
+  const objects = Array.from({ length: 12 }, (_, i) => Uint8Array.from({ length: 600 + 400 * i }, (_, p) => (i + p) & 0xff));
+  const lay = layoutBlock(objects.map((o) => o.length));
+  const slices = rungSlices(lay.k, [0.15, 0.15, 0.15]);
+  const rep = encode(toSymbols(lay, objects), slices.at(-1)!.stop);
+  const ds = received([
+    ...sourceObjects(4, objects).map((x, j) => ({ track: SOURCE_TRACK, ...x, j })),
+    ...slices.flatMap((sl, r) => repairObjects(4, sl, objects.map((o) => o.length), rep).map((x, n) => ({ track: repairTrackName(r + 1), ...x, j: sl.start + n }))),
+  ]);
+  const c = new BlockCollector(1, 2);
+  assert.deepEqual(gather(c, ds, 1), counted(ds, 1));
+  assert.equal(c.codecFailure(), undefined);
+  assert.equal(c.decode(4).status, "intact");
+});
+
+test("gather: a datagram of another codec than the catalog's is left out of what arrived, and fails the run", () => {
+  const all = received(swifDatagrams(0));
+  const wrong = new Set([2, 40, 41]);
+  const ds = all.map((d, i) => {
+    if (!wrong.has(i)) return d;
+    const q = Uint8Array.from(d.payload);
+    q[0] = (q[0] & 0x80) | 2;
+    return { ...d, payload: q };
+  });
+  const c = new BlockCollector(1, CODEC_SWIF);
+  assert.deepEqual(gather(c, ds, 1), counted(ds.filter((_, i) => !wrong.has(i)), 1));
+  assert.equal(c.codecMismatch, 3);
+  assert.equal(c.malformed, 0);
+  assert.equal(c.codecFailure(), "3 datagram(s) of a codec other than the catalog's 3");
+  // every datagram of the other codec: nothing arrived, every one counted apart
+  const rs = new BlockCollector(1, 2);
+  assert.deepEqual(gather(rs, all, 1), { counts: {}, got: new Map(), arrivals: [] });
+  assert.equal(rs.codecFailure(), `${all.length} datagram(s) of a codec other than the catalog's 2`);
 });

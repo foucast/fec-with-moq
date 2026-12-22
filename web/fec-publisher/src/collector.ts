@@ -1,7 +1,7 @@
 // The receiving end of the FEC tracks, for checks: source and repair datagrams gathered per block
 // (the inverse of the schedule's address), then each block rebuilt with web/fec-decoder, with the code
-// its datagrams' codec names. Given the catalog's codec, a datagram of another codec is malformed;
-// without it, a block whose datagrams carry more than one codec is not decoded.
+// its datagrams' codec names. Given the catalog's codec, a datagram of another codec is dropped and
+// counted apart; without it, a block whose datagrams carry more than one codec is not decoded.
 
 import { xFecCodec } from "fec-decoder/src/catalog.ts";
 import { coderFor, hasCoder } from "fec-decoder/src/coder.ts";
@@ -20,18 +20,22 @@ export class BlockCollector {
   private readonly blocks = new Map<number, Pending>();
   private readonly bpg: number;
   private readonly codec: number | undefined;
+  /** Datagrams that don't parse as the repair-object format. */
   malformed = 0;
+  /** Datagrams of a codec other than the catalog's, dropped. */
+  codecMismatch = 0;
 
-  /** codec: the wire codec id the catalog names; datagrams of another codec are counted as malformed. */
+  /** codec: the wire codec id the catalog names; datagrams of another codec are dropped and counted apart. */
   constructor(blocksPerGroup = 1, codec?: number) {
     this.bpg = blocksPerGroup;
     this.codec = codec;
   }
 
-  add(track: string, group: number, object: number, payload: Uint8Array): void {
+  /** Gather one datagram; "codec" when it was dropped for a codec other than the catalog's. */
+  add(track: string, group: number, object: number, payload: Uint8Array): "ok" | "malformed" | "codec" {
     let r;
-    try { r = parseRepairObject(payload); } catch { this.malformed++; return; }
-    if (this.codec !== undefined && r.codec !== this.codec) { this.malformed++; return; }
+    try { r = parseRepairObject(payload); } catch { this.malformed++; return "malformed"; }
+    if (this.codec !== undefined && r.codec !== this.codec) { this.codecMismatch++; return "codec"; }
     const j = this.bpg === 1 ? object : object % OBJECT_STRIDE;
     const b = this.bpg === 1 ? group : group * this.bpg + Math.floor(object / OBJECT_STRIDE);
     let p = this.blocks.get(b);
@@ -40,6 +44,12 @@ export class BlockCollector {
     // a repair object in the INDEXED form carries its global repair index; its object id may then be
     // its position in the rung
     if (track === SOURCE_TRACK) p.source.set(j, r.symbol); else p.repair.set(r.index ?? j, r.symbol);
+    return "ok";
+  }
+
+  /** Why the run fails for datagrams of another codec than the catalog's, or undefined. */
+  codecFailure(): string | undefined {
+    if (this.codecMismatch) return `${this.codecMismatch} datagram(s) of a codec other than the catalog's ${this.codec}`;
   }
 
   blockIds(): number[] {
@@ -77,6 +87,29 @@ export function catalogCollector(xfec: { scheme?: unknown; codec?: unknown }, bl
 }
 
 export interface Arrival { track: string; block: number; at: number }
+
+export interface Received { track: string; group: number; object: number; payload: Uint8Array; at: number }
+
+/**
+ * Every datagram into the collector, and what arrived per track and per block. A datagram dropped for
+ * its codec is left out of what arrived; one that doesn't parse is still counted, as before.
+ */
+export function gather(collector: BlockCollector, datagrams: Iterable<Received>, blocksPerGroup: number):
+    { counts: Record<string, number>; got: Map<number, Record<string, number>>; arrivals: Arrival[] } {
+  const counts: Record<string, number> = {};
+  const got = new Map<number, Record<string, number>>();
+  const arrivals: Arrival[] = [];
+  for (const { track, group, object, payload, at } of datagrams) {
+    if (collector.add(track, group, object, payload) === "codec") continue;
+    counts[track] = (counts[track] ?? 0) + 1;
+    const b = blocksPerGroup === 1 ? group : group * blocksPerGroup + Math.floor(object / OBJECT_STRIDE);
+    arrivals.push({ track, block: b, at });
+    const g = got.get(b) ?? {};
+    g[track] = (g[track] ?? 0) + 1;
+    got.set(b, g);
+  }
+  return { counts, got, arrivals };
+}
 
 /**
  * The blocks a late subscriber can judge: from the first block where every one of `tracks` has
