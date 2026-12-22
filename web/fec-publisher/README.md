@@ -9,7 +9,14 @@ publishes a clip for a FEC player and for a player without FEC:
 | `catalog` | `catalogJson` of `web/fec-decoder` (MSF draft-02: `video`, `src`, `rep1..N`) | a subgroup stream per group, a new group every 2 s and at each SUBSCRIBE; FETCH, standalone or joining: the catalog object of each group asked for, from the last 16 |
 | `video` | the clip's frames as LOC objects, for a player without FEC (`plainObjects`) | a subgroup stream per group (GOP) |
 | `src` | one plain repair-format object per source symbol (`sourceObjects`) | OBJECT_DATAGRAM; FETCH with `--serve-fetch` (off by default): the last 30 s of what was sent |
-| `rep1..N` | each rung's slice of the global repair symbols (`encode`, `repairObjects`) | OBJECT_DATAGRAM, after the block's source; FETCH as `src` |
+| `rep1..N` | each rung's slice of the global repair symbols (the coder's encoder, `repairObjects`) | OBJECT_DATAGRAM, after the block's source; FETCH as `src` |
+
+**The code, `--coder`.** `isal` (the default) is the Cauchy Reed-Solomon code of ISA-L, codec 2 on the
+wire; `swif` is the random linear code of RFC 8681, codec 3 (`web/fec-decoder`, "The codes it
+decodes"). The coder sets the catalog's `x-fec` `scheme` and `codec` (`rs-cauchy-gf256` and 2, or
+`rlc-gf256` and 3; `packagingMetadata` carries the scheme), the encoder, and the codec byte of every
+`src` and `rep` datagram. A receiver reads the code from the catalog, so no other setting is needed.
+Any other value is refused at startup (exit 2).
 
 The source objects are the clip's frames as `props_len:u16 | LOC properties | payload`, the LOC
 timestamp in the draft-18 encoding, a block of `--objects` frames every `--gap` seconds, frame i of
@@ -234,6 +241,7 @@ How it sends:
 | `--fetch-window` | 30 | seconds of blocks a FETCH for `src` and the rungs is answered from, rounded half to even to whole blocks, at least one |
 | `--fetch-share` | 0.15 | the pace of all FETCH answers for `src` and the rungs together, as a share of the live payload rate of `src` and every rung; over 0 and at most 1 |
 | `--fetch-kbps` | | the same pace in kbit/s; when given, it overrides `--fetch-share` |
+| `--coder` | isal | the FEC code: `isal` (Reed-Solomon, codec 2) or `swif` (RFC 8681, codec 3) |
 | `--secs` | | stop after this many seconds (default: run until Ctrl-C) |
 
 ## Files
@@ -248,11 +256,11 @@ How it sends:
 | `src/fetch.ts` | a FETCH's range against the objects a track holds: the objects, the unknown range, FETCH_OK's End Location |
 | `src/history.ts` | the window of `src` and rung datagrams a FETCH is answered from, and each block's k for the scheduled Locations |
 | `src/filter.ts` | a SUBSCRIBE's filter, its window from the Largest Object, SUBSCRIBE_OK's LARGEST_OBJECT |
-| `src/collector.ts` | the other end, for checks: datagrams back into blocks, decoded with `web/fec-decoder` |
+| `src/collector.ts` | the other end, for checks: datagrams back into blocks, decoded with the code the catalog names (`catalogCollector`), datagrams of another codec dropped and counted apart (`gather`) |
 | `src/fetch-check.ts` | `subscribe-check --fetch`'s verdict: what the subscription got that a FETCH answer neither carried nor covered with an unknown range; the blocks of the FETCH interval |
 | `src/connect.ts` | the draft-18 `MoqtConnection` over the FAILS WebTransport client, pinned to the relay's certificate hash; the session's datagram ceiling and QUIC datagram counters |
 | `src/cli.ts`, `src/options.ts` | the publisher's command line and its options and defaults |
-| `scripts/subscribe-check.ts` | a Node subscriber through the relay: counts objects per track, compares each block's datagrams with what was sent, rebuilds each block and compares its frames with the clip; FETCHes `src` and rung ranges and checks them against the subscription |
+| `scripts/subscribe-check.ts` | a Node subscriber through the relay: counts objects per track, compares each block's datagrams with what was sent, rebuilds each block with the catalog's code and compares its frames with the clip; FETCHes `src` and rung ranges and checks them against the subscription |
 | `scripts/player-check.mjs` | the Playa FEC test page (moq-playa `fec-with-moq-v2`), headless in the system Chrome |
 
 ## Tests
@@ -263,7 +271,7 @@ npm run typecheck
 npm test           # node --test; the mp4 test needs ffmpeg with libsvtav1, else it is skipped
 ```
 
-The reference vectors (`test/plain-vectors*.json`, and `web/fec-decoder/test/media-vectors.json`) are generated from the Python reference implementation (fecmoq) by `scripts/fec_plain_vectors.py` and `scripts/fec_media_vectors.py` at the repository root.
+The reference vectors (`test/plain-vectors*.json`, and `web/fec-decoder/test/media-vectors.json`) are generated from the Python reference implementation (fecmoq) by `scripts/fec_plain_vectors.py` and `scripts/fec_media_vectors.py` at the repository root. The codec 3 tests (`test/collector.test.ts`, `test/publisher.test.ts`) use `web/fec-decoder/test/swif-vectors.json` and `catalog-vectors.json`, from the same implementation by `scripts/fec_vectors.py` and `scripts/fec_catalog_vectors.py`; each test names the commit its file came from.
 
 ## Run it against a local moqx
 
@@ -287,7 +295,7 @@ ffmpeg -f lavfi -i testsrc2=size=640x360:rate=60 -t 10 -c:v libsvtav1 -preset 10
 # 4. the publisher (in web/fec-publisher); --drop-src 0.05 drops 5% of the src datagrams before sending
 node src/cli.ts --url https://127.0.0.1:4473/moq-relay --hash $HASH --ns fec-$RANDOM --media $RUN/clip.mp4 \
   [--rungs 0.15,0.15,0.15 | --rungs ''] [--drop-src 0.05] [--gop-frames 120] \
-  [--pace-source 0 --pace-repair 0] [--secs 60]
+  [--pace-source 0 --pace-repair 0] [--coder isal|swif] [--secs 60]
 ```
 
 A realistic clip, the prototype's defaults (1080p60, a 2 s GOP, so `--gop-frames 120`: ten 12-frame blocks per
@@ -304,7 +312,12 @@ catalog, `src` and the first `--take` rungs, then prints one JSON object:
 - the objects per track;
 - per block, the datagrams that arrived against those sent (k source and each taken rung's slice,
   from the catalog and the clip), in `datagrams` and `shortDetail`;
-- how many blocks arrived intact, were recovered, were lost, or had no datagram at all (`missing`).
+- how many blocks arrived intact, were recovered, were lost, or had no datagram at all (`missing`);
+- the catalog's `scheme` and `codec`, and how many datagrams didn't parse (`malformed`) or carried
+  another codec than the catalog's (`codecMismatch`).
+
+It decodes with the code the catalog's `x-fec` names, and refuses (exit 2) a catalog that names none
+it decodes. A datagram of another codec is dropped and left out of what arrived.
 
 Counted are the blocks from the first one where `src` and every taken rung have each delivered a
 datagram, after every block that had a datagram before the last rung's SUBSCRIBE_OK, and before the
@@ -312,7 +325,7 @@ last block seen. moqx can start a late subscriber's rungs one or more groups aft
 blocks before that are the join, not losses. It exits 1 if `src` or a taken rung delivered no
 datagram, no block was counted, the last counted block falls short of what `--secs` at the catalog's
 block period should reach from the first block after the last SUBSCRIBE_OK (`leastLastBlock`: 5 % and
-3 blocks of slack), a frame differs from the clip's, or a check it was asked for fails: `--expect-all` (every datagram sent arrived; at `--drop-src 0`),
+3 blocks of slack), a frame differs from the clip's, a datagram carried another codec than the catalog's, or a check it was asked for fails: `--expect-all` (every datagram sent arrived; at `--drop-src 0`),
 `--expect-recovered MIN` (at least MIN blocks recovered and none lost). `--catalog-fetch` also sends a
 relative Joining FETCH once the catalog's SUBSCRIBE_OK is in (not the pending-subscription path Playa uses) and takes the catalog from whichever delivers it
 first; it fails unless the FETCH brings the catalog group of the Joining Location, with the
