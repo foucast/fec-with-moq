@@ -12,7 +12,7 @@
 import { inv, invertMatrix, mulAddInto } from "./gf256.ts";
 import { availableSymbols, fromSymbols, layoutBlock, SYMBOL_SIZE } from "./layout.ts";
 import { coderFor, hasCoder } from "./coder.ts";
-import { parseRepairObject } from "./wire.ts";
+import { INDEXED, parseRepairObject } from "./wire.ts";
 
 export type Result<T> = { ok: true; value: T } | { ok: false; reason: string };
 
@@ -88,8 +88,9 @@ export function decodeBlock(b: BlockInput): Result<Uint8Array[]> {
   const symbols = new Map<number, Uint8Array>();
   let codec: number | undefined;
   for (const [j, payload] of b.repair) {
+    const id = payload.length ? payload[0] & ~INDEXED : undefined;
+    if (id !== undefined && !hasCoder(id)) return { ok: false, reason: `repair codec ${id} has no decoder here` };
     const r = parseRepairObject(payload);
-    if (!hasCoder(r.codec)) return { ok: false, reason: `repair codec ${r.codec} has no decoder here` };
     if (codec !== undefined && r.codec !== codec) {
       return { ok: false, reason: `repair objects of codecs ${codec} and ${r.codec} in one block` };
     }
