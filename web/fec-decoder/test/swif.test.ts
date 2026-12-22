@@ -18,15 +18,13 @@ import { mul } from "../src/gf256.ts";
 import { availableSymbols, fromSymbols, layoutBlock, SYMBOL_SIZE, toSymbols } from "../src/layout.ts";
 import { encodeSwif, MAX_REPAIR_KEY, recoverSymbolsSwif, swifCoef, swifCoefRow } from "../src/swif.ts";
 import { TinyMT32 } from "../src/tinymt32.ts";
-import { CODEC_ISAL, INDEXED, packRepairObject } from "../src/wire.ts";
+import { CODEC_SWIF, INDEXED, packRepairObject, parseRepairObject } from "../src/wire.ts";
 
 const load = (f: string) => JSON.parse(readFileSync(new URL(f, import.meta.url), "utf8"));
 const bytes = (s: string) => new Uint8Array(Buffer.from(s, "base64"));
 const coefsVectors = load("./swif-coefs-vectors.json");
 const encoderVectors = load("./swif-encoder-vectors.json");
 const swifVectors = load("./swif-vectors.json");
-
-const CODEC_SWIF = 3;
 
 // Symbol lists compared symbol by symbol: on a mismatch the message names the first differing symbol
 // and byte, instead of a diff of whole blocks.
@@ -138,9 +136,7 @@ test("coefficients: out-of-range keys, k and indices are refused", () => {
 // wire.ts packs codecs 1 and 2 only; a codec 3 object has the same layout with 3 in the low 7 bits
 // of the first byte.
 function packSwif(sizes: number[], symbol: Uint8Array, index: number | null = null): Uint8Array {
-  const p = packRepairObject(sizes, symbol, CODEC_ISAL, index);
-  p[0] = (p[0] & INDEXED) | CODEC_SWIF;
-  return p;
+  return packRepairObject(sizes, symbol, CODEC_SWIF, index);
 }
 
 interface EncoderCase { name: string; k: number; m: number; symbol_size: number; sizes: number[]; padding: number;
@@ -221,10 +217,9 @@ test("encoder: bad parameters throw", () => {
 
 // The symbol and global repair index of a codec 3 repair object (MoQ object id j when not INDEXED).
 function unpackSwif(p: Uint8Array, j: number): [number, Uint8Array] {
-  assert.equal(p[0] & ~INDEXED, CODEC_SWIF);
-  const n = p[1];
-  if (!(p[0] & INDEXED)) return [j, p.subarray(2 + 2 * n)];
-  return [(p[2 + 2 * n] << 8) | p[3 + 2 * n], p.subarray(4 + 2 * n)];
+  const r = parseRepairObject(p);
+  assert.equal(r.codec, CODEC_SWIF);
+  return [r.index ?? j, r.symbol];
 }
 
 function decodeCase(b: SwifBlock, missing: number[], available: number[]) {
@@ -257,17 +252,16 @@ for (const b of swifBlocks) for (const [n, c] of b.cases.entries()) {
 interface WireCase { name: string; object: string; codec: number; indexed: boolean; n_objects: number; sizes: number[];
   index: number | null; symbol: string; length: number }
 for (const w of swifVectors.wire as WireCase[]) {
-  test(`swif-vectors.json wire ${w.name}: the codec 3 layout, unpacked and packed again`, () => {
+  test(`swif-vectors.json wire ${w.name}: parseRepairObject reads the codec 3 layout, packRepairObject writes it again`, () => {
     // The vectors are generated from the Python reference implementation (fecmoq) by scripts/fec_vectors.py (foucast/fec-with-moq 3d690a3).
     const p = bytes(w.object);
     assert.equal(p.length, w.length);
     assert.equal(w.codec, CODEC_SWIF);
-    assert.equal((p[0] & INDEXED) !== 0, w.indexed);
     assert.equal(p[1], w.n_objects);
-    const [index, symbol] = unpackSwif(p, -1);
-    assert.equal(index, w.index ?? -1);
-    sameSymbols([symbol], [bytes(w.symbol)], "symbol");
-    sameSymbols([packSwif(w.sizes, symbol, w.index)], [p], "object");
+    const r = parseRepairObject(p);
+    assert.deepEqual({ ...r, symbol: [] }, { codec: CODEC_SWIF, indexed: w.indexed, sizes: w.sizes, index: w.index, symbol: [] });
+    sameSymbols([r.symbol], [bytes(w.symbol)], "symbol");
+    sameSymbols([packRepairObject(r.sizes, r.symbol, r.codec, r.index)], [p], "object");
   });
 }
 

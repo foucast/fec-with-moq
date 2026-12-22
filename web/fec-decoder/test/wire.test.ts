@@ -11,7 +11,7 @@ import { test } from "node:test";
 import { decodeBlock } from "../src/decoder.ts";
 import { encode } from "../src/encoder.ts";
 import { layoutBlock, toSymbols } from "../src/layout.ts";
-import { CODEC_ISAL, CODEC_ZFEC, DATAGRAM_MAX_PAYLOAD, packRepairObject, parseRepairObject } from "../src/wire.ts";
+import { CODEC_ISAL, CODEC_SWIF, CODEC_ZFEC, DATAGRAM_MAX_PAYLOAD, INDEXED, packRepairObject, parseRepairObject } from "../src/wire.ts";
 
 interface Golden { name: string; sizes: number[]; repair: string[]; packed: string[]; packed_indexed: string[] }
 
@@ -35,13 +35,19 @@ test("round trip: parseRepairObject(packRepairObject(x)) equals x", () => {
     { codec: CODEC_ISAL, indexed: true, sizes: [1100], index: 56, symbol },
     { codec: CODEC_ZFEC, indexed: true, sizes: [0xffff, 0], index: 0xffff, symbol: symbol.subarray(0, 10) },
     { codec: CODEC_ISAL, indexed: false, sizes: [], index: null, symbol: new Uint8Array(0) },
+    { codec: CODEC_SWIF, indexed: false, sizes: [47831, 6569, 1], index: null, symbol },
+    { codec: CODEC_SWIF, indexed: true, sizes: [1100], index: 0xffff, symbol },
   ];
   for (const x of xs) assert.deepEqual(parseRepairObject(packRepairObject(x.sizes, x.symbol, x.codec, x.index)), x);
 });
 
 test("bad input throws RangeError", () => {
   const s = new Uint8Array(4);
-  assert.throws(() => packRepairObject([1], s, 3), RangeError);
+  for (const codec of [0, 4, 0x7f, CODEC_SWIF | INDEXED]) assert.throws(() => packRepairObject([1], s, codec), RangeError);
+  for (const id of [0, 4, 0x7f]) {
+    assert.throws(() => parseRepairObject(Uint8Array.of(id, 0)), /unknown repair codec/);
+    assert.throws(() => parseRepairObject(Uint8Array.of(id | INDEXED, 0, 0, 0)), /unknown repair codec/);
+  }
   assert.throws(() => packRepairObject(Array(256).fill(1), s), RangeError);
   assert.throws(() => packRepairObject([0x10000], s), RangeError);
   assert.throws(() => packRepairObject([-1], s), RangeError);
