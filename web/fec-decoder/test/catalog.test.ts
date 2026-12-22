@@ -44,6 +44,26 @@ test("catalogJson equals the reference catalogs byte for byte", { skip }, () => 
   }
 });
 
+test("coder swif: the reference catalogs with scheme rlc-gf256, and codec 3 in x-fec only", { skip }, () => {
+  // The SWiF bytes equal the Python reference implementation's (fecmoq media.catalog_json with coder="swif",
+  // foucast/fec-with-moq 3d690a3) for every case: the generator writes coder="isal" only, so they were
+  // compared once with its coder switched to "swif", not committed.
+  for (const c of v!.cases) {
+    const want = c.json.replace('"scheme": "rs-cauchy-gf256", "codec": 2', '"scheme": "rlc-gf256", "codec": 3')
+      .replace("scheme=rs-cauchy-gf256", "scheme=rlc-gf256");
+    assert.notEqual(want, c.json);
+    assert.equal(new TextDecoder().decode(catalogJson(c.media, { ...c, coder: "swif" })), want, `${c.plain} ${c.gapS} ${c.rungs}`);
+    assert.equal(new TextDecoder().decode(catalogJson(c.media, { ...c, coder: "isal" })), c.json);
+    const src = catalog(c.media, { ...c, coder: "swif" }).tracks.find((t) => t.packaging === "x-fec-source")!;
+    assert.equal(parsePackagingMetadata(src.packagingMetadata as string)["codec"], undefined);
+  }
+});
+
+test("an unknown coder throws", { skip }, () => {
+  const c = v!.cases[0];
+  assert.throws(() => catalog(c.media, { ...c, coder: "zfec" as never }), RangeError);
+});
+
 test("Playa's fecInfoFromCatalog finds the source and the rungs", { skip }, () => {
   for (const c of v!.cases) {
     const tracks = JSON.parse(c.json).tracks;
