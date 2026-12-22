@@ -69,15 +69,22 @@ export class BlockCollector {
     const [codec, ...more] = p.codecs;
     if (more.length) return { ...base, status: "lost", reason: `datagrams of codecs ${[...p.codecs].join(", ")} in one block` };
     if (!hasCoder(codec)) return { ...base, status: "lost", reason: `codec ${codec} has no decoder here` };
-    const r = coderFor(codec).recover(lay.k, p.source, p.repair);
+    let r;
+    try {
+      r = coderFor(codec).recover(lay.k, p.source, p.repair);
+    } catch (e) {
+      // symbols of inconsistent lengths from the network: lost, as a block that doesn't decode
+      return { ...base, status: "lost", reason: (e as Error).message };
+    }
     if (!r.ok) return { ...base, status: "lost", reason: r.reason };
     return { ...base, status: p.source.size >= lay.k ? "intact" : "recovered", objects: fromSymbols(lay, r.value) };
   }
 }
 
 /**
- * The collector for a catalog's FEC source track: it decodes with the code x-fec names and counts a
- * datagram of another codec as malformed. Refused when x-fec names no code decoded here.
+ * The collector for a catalog's FEC source track: it decodes with the code x-fec names, and drops a
+ * datagram of another codec and counts it apart (codecMismatch). Refused when x-fec names no code
+ * decoded here.
  */
 export function catalogCollector(xfec: { scheme?: unknown; codec?: unknown }, blocksPerGroup: number):
     { collector: BlockCollector; codec: number } | { refused: string } {

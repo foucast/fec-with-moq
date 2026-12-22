@@ -291,3 +291,15 @@ test("gather: a datagram of another codec than the catalog's is left out of what
   assert.deepEqual(gather(rs, all, 1), { counts: {}, got: new Map(), arrivals: [] });
   assert.equal(rs.codecFailure(), `${all.length} datagram(s) of a codec other than the catalog's 2`);
 });
+
+test("codec 3: a repair datagram of the wrong length makes the block lost, not an exception", () => {
+  const ds = swifDatagrams(0);
+  const c = new BlockCollector(1, CODEC_SWIF);
+  for (const d of ds) {
+    if (isSrc(d) && d.j === 5) continue;
+    c.add(d.track, d.group, d.object, d.track === repairTrackName(1) && d.j === 0 ? d.payload.subarray(0, d.payload.length - 100) : d.payload);
+  }
+  const r = c.decode(0);
+  assert.equal(r.status, "lost");
+  assert.match(r.status === "lost" ? r.reason : "", /equal length/);
+});

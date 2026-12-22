@@ -271,7 +271,7 @@ npm run typecheck
 npm test           # node --test; the mp4 test needs ffmpeg with libsvtav1, else it is skipped
 ```
 
-The reference vectors (`test/plain-vectors*.json`, and `web/fec-decoder/test/media-vectors.json`) are generated from the Python reference implementation (fecmoq) by `scripts/fec_plain_vectors.py` and `scripts/fec_media_vectors.py` at the repository root. The codec 3 tests (`test/collector.test.ts`, `test/publisher.test.ts`) use `web/fec-decoder/test/swif-vectors.json` and `catalog-vectors.json`, from the same implementation by `scripts/fec_vectors.py` and `scripts/fec_catalog_vectors.py`; each test names the commit its file came from.
+The reference vectors (`test/plain-vectors*.json`, and `web/fec-decoder/test/media-vectors.json`) are generated from the Python reference implementation (fecmoq) by `scripts/fec_plain_vectors.py` and `scripts/fec_media_vectors.py` at the repository root. The codec 3 tests of `test/collector.test.ts` use `web/fec-decoder/test/swif-vectors.json` and `catalog-vectors.json`, from the same implementation by `scripts/fec_vectors.py` and `scripts/fec_catalog_vectors.py`; each names the commit its file came from.
 
 ## Run it against a local moqx
 
