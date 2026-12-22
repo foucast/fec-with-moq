@@ -134,6 +134,22 @@ test("decodeBlock: a codec 1 (zfec) block is refused, not decoded", () => {
   assert.match(r.ok ? "" : r.reason, /codec 1 has no decoder/);
 });
 
+test("decodeBlock: an unknown codec id (0, 4 and up) is a failure, not an exception", () => {
+  // The vectors are generated from the Python reference implementation (fecmoq) by scripts/fec_vectors.py (foucast/fec-with-moq 3d690a3).
+  const b = swif[0];
+  const { block } = input(b, [0], [0, 1, 2]);
+  for (const id of [0, 4, 5, 0x7f]) for (const flag of [0, 0x80]) {
+    const repair = new Map([...block.repair].map(([j, p]) => {
+      const q = Uint8Array.from(p);
+      q[0] = id | flag;
+      return [j, q];
+    }));
+    const r = decodeBlock({ ...block, repair });
+    assert.equal(r.ok, false);
+    assert.match(r.ok ? "" : r.reason, new RegExp(`codec ${id} has no decoder`));
+  }
+});
+
 test("decodeBlock, codec 3: INDEXED repair objects keyed by their position in the rung decode with the global index", () => {
   // The vectors are generated from the Python reference implementation (fecmoq) by scripts/fec_vectors.py (foucast/fec-with-moq 3d690a3).
   // Rung 1 (global indices 0..18) is not received; rung 2 arrives with object ids 0..18, its position in
