@@ -3,12 +3,14 @@
 //   codec:u8 | n_objects:u8 | size[0]:u16 ... size[n-1]:u16 | symbol
 //   codec|0x80:u8 | n_objects:u8 | size[0]:u16 ... size[n-1]:u16 | index:u16 | symbol   (INDEXED)
 //
-// Big-endian. codec 1 = zfec, 2 = ISA-L. Every repair object carries the block's object sizes, so
-// one repair object is enough to rebuild the symbol layout. INDEXED objects carry the global repair
-// index; otherwise the MoQ object id is the index.
+// Big-endian. codec 1 = zfec, 2 = ISA-L (Reed-Solomon), 3 = the random linear code of RFC 8681 (SWiF).
+// Every repair object carries the block's object sizes, so one repair object is enough to rebuild the
+// symbol layout. INDEXED objects carry the global repair index; otherwise the MoQ object id is the
+// index. Source symbols sent as datagrams use the same format, with the codec of the block's repair.
 
 export const CODEC_ZFEC = 1;
 export const CODEC_ISAL = 2;
+export const CODEC_SWIF = 3;
 export const INDEXED = 0x80;
 /** The largest repair object packRepairObject writes, whatever the mapping. */
 export const DATAGRAM_MAX_PAYLOAD = 1152;
@@ -22,10 +24,14 @@ export interface RepairObject {
   symbol: Uint8Array;
 }
 
+function isCodec(codec: number): boolean {
+  return codec === CODEC_ZFEC || codec === CODEC_ISAL || codec === CODEC_SWIF;
+}
+
 export function parseRepairObject(p: Uint8Array): RepairObject {
   if (p.length < 2) throw new RangeError(`repair object too short (${p.length} B)`);
   const codec = p[0] & ~INDEXED;
-  if (codec !== CODEC_ZFEC && codec !== CODEC_ISAL) throw new RangeError(`unknown repair codec id ${codec}`);
+  if (!isCodec(codec)) throw new RangeError(`unknown repair codec id ${codec}`);
   const indexed = (p[0] & INDEXED) !== 0;
   const n = p[1];
   const header = 2 + 2 * n + (indexed ? 2 : 0);
@@ -39,7 +45,7 @@ export function parseRepairObject(p: Uint8Array): RepairObject {
 /** The inverse of parseRepairObject: index (the global repair index) selects the INDEXED form. */
 export function packRepairObject(sizes: number[], symbol: Uint8Array, codec = CODEC_ISAL,
                                  index: number | null = null): Uint8Array {
-  if (codec !== CODEC_ZFEC && codec !== CODEC_ISAL) throw new RangeError(`unknown repair codec id ${codec}`);
+  if (!isCodec(codec)) throw new RangeError(`unknown repair codec id ${codec}`);
   const u16 = (v: number) => Number.isInteger(v) && v >= 0 && v <= 0xffff;
   if (sizes.length > 255 || !sizes.every(u16)) throw new RangeError("header supports <=255 objects of <=65535B each");
   if (index !== null && !u16(index)) throw new RangeError(`repair index ${index} doesn't fit u16`);
