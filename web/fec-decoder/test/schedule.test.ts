@@ -35,6 +35,18 @@ const skip = v ? false : "no schedule-vectors.json";
 const sha = (p: Uint8Array) => createHash("sha256").update(p).digest("hex");
 const rows = (xs: TrackObject[]): Row[] => xs.map((x) => [x.group, x.object, x.groupStart, sha(x.payload)]);
 
+// Byte lists compared one by one: a mismatch names the first differing list and byte, instead of a
+// diff of whole blocks.
+function sameBytes(actual: Uint8Array[] | false, expected: Uint8Array[], what = "") {
+  assert.ok(actual, `${what} missing`);
+  assert.equal(actual.length, expected.length, `${what} count`);
+  actual.forEach((a, i) => {
+    if (a.length !== expected[i].length) assert.fail(`${what} ${i}: ${a.length} B, expected ${expected[i].length} B`);
+    const p = a.findIndex((x, q) => x !== expected[i][q]);
+    if (p >= 0) assert.fail(`${what} ${i}, byte ${p}: ${a[p]}, expected ${expected[i][p]}`);
+  });
+}
+
 // playa:packages/player/src/fec-stage.ts locate(), FecStage's inverse of address()
 function locate(group: number, object: number, blocksPerGroup: number): [number, number] {
   if (blocksPerGroup === 1) return [group, object];
@@ -141,6 +153,7 @@ test("sourceObjects and repairObjects equal the reference objects for the last b
 });
 
 test("codec 3: the same addresses, every source and repair object carries codec 3, rung 2 alone rebuilds a lost object", { skip }, () => {
+  // The vectors are generated from the Python reference implementation (fecmoq) by scripts/fec_schedule_vectors.py (foucast/fec-with-moq d0c35e5).
   for (const c of v!.objects) {
     const objects = c.objects.map((s) => new Uint8Array(Buffer.from(s, "base64")));
     const slices = rungSlices(layoutBlock(c.sizes).k, c.fracs);
@@ -166,7 +179,7 @@ test("codec 3: the same addresses, every source and repair object carries codec 
     received.delete(c.sizes.indexOf(Math.min(...c.sizes)));
     const r = decodeBlock({ sizes: c.sizes, objects: received, repair: wire });
     assert.ok(r.ok, r.ok ? "" : r.reason);
-    assert.deepEqual(r.value, objects);
+    sameBytes(r.value, objects, "object");
   }
 });
 

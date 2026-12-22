@@ -6,6 +6,8 @@
 // Decoding solves only for the e erased source symbols: take the e lowest-indexed repair symbols
 // received, compute the syndrome s = repair + C[R, known] * known, then
 // missing = inverse(C[R, missing]) * s.
+//
+// decodeBlock reads the codec from the block's repair objects and decodes with that code (coder.ts).
 
 import { inv, invertMatrix, mulAddInto } from "./gf256.ts";
 import { availableSymbols, fromSymbols, layoutBlock, SYMBOL_SIZE } from "./layout.ts";

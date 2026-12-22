@@ -47,6 +47,18 @@ const swifBlock = (JSON.parse(readFileSync(new URL("../../fec-decoder/test/swif-
   { blocks: { k: number; sizes: number[]; objects: string[]; repair_objects: string[] }[] }).blocks[2];
 const swifObjects = swifBlock.objects.map((s) => new Uint8Array(Buffer.from(s, "base64")));
 
+// Byte lists compared one by one: a mismatch names the first differing list and byte, instead of a
+// diff of whole blocks.
+function sameBytes(actual: Uint8Array[] | false, expected: Uint8Array[], what = "") {
+  assert.ok(actual, `${what} missing`);
+  assert.equal(actual.length, expected.length, `${what} count`);
+  actual.forEach((a, i) => {
+    if (a.length !== expected[i].length) assert.fail(`${what} ${i}: ${a.length} B, expected ${expected[i].length} B`);
+    const p = a.findIndex((x, q) => x !== expected[i][q]);
+    if (p >= 0) assert.fail(`${what} ${i}, byte ${p}: ${a[p]}, expected ${expected[i][p]}`);
+  });
+}
+
 interface Datagram { track: string; group: number; object: number; payload: Uint8Array; j: number }
 
 // Block b's codec 3 datagrams as the schedule writes them, three rungs of 0.15; j is the source symbol
@@ -56,7 +68,7 @@ function swifDatagrams(b: number, bpg = 1, srcCodec = CODEC_SWIF): Datagram[] {
   const slices = rungSlices(lay.k, [0.15, 0.15, 0.15]);
   const repair = encodeSwif(toSymbols(lay, swifObjects), slices.at(-1)!.stop);
   const vector = swifBlock.repair_objects.map((s) => parseRepairObject(new Uint8Array(Buffer.from(s, "base64"))).symbol);
-  assert.deepEqual(repair, vector.slice(0, repair.length));
+  sameBytes(repair, vector.slice(0, repair.length), "repair symbol");
   return [
     ...sourceObjects(b, swifObjects, bpg, srcCodec).map((x, j) => ({ track: SOURCE_TRACK, ...x, j })),
     ...slices.flatMap((sl, r) => repairObjects(b, sl, swifBlock.sizes, repair, bpg, CODEC_SWIF)
@@ -83,7 +95,7 @@ test("codec 3: exactly as many repair symbols as lost ones is lost when they don
   assert.equal(two.source, swifBlock.k - 2);
   const three = collect(ds, (d) => !lostSrc(d) && (isSrc(d) || d.j < 3)).decode(0);
   assert.equal(three.status, "recovered");
-  assert.deepEqual(three.status === "recovered" && three.objects, swifObjects);
+  sameBytes(three.status === "recovered" && three.objects, swifObjects, "object");
 });
 
 for (const bpg of [1, 10]) {
@@ -95,14 +107,14 @@ for (const bpg of [1, 10]) {
     assert.deepEqual(c.blockIds(), [b]);
     const r = c.decode(b);
     assert.equal(r.status, "recovered", r.status === "lost" ? r.reason : "");
-    assert.deepEqual(r.status === "recovered" && r.objects, swifObjects);
+    sameBytes(r.status === "recovered" && r.objects, swifObjects, "object");
   });
 }
 
 test("codec 3: every datagram received is intact", () => {
   const r = collect(swifDatagrams(0), () => true).decode(0);
   assert.equal(r.status, "intact");
-  assert.deepEqual(r.status === "intact" && r.objects, swifObjects);
+  sameBytes(r.status === "intact" && r.objects, swifObjects, "object");
 });
 
 test("codec 2 source datagrams with codec 3 repair: the block is refused, not decoded", () => {
