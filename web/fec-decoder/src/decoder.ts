@@ -9,7 +9,8 @@
 
 import { inv, invertMatrix, mulAddInto } from "./gf256.ts";
 import { availableSymbols, fromSymbols, layoutBlock, SYMBOL_SIZE } from "./layout.ts";
-import { CODEC_ISAL, parseRepairObject } from "./wire.ts";
+import { coderFor, hasCoder } from "./coder.ts";
+import { parseRepairObject } from "./wire.ts";
 
 export type Result<T> = { ok: true; value: T } | { ok: false; reason: string };
 
@@ -75,18 +76,28 @@ export interface BlockInput {
   symbolSize?: number;
 }
 
-/** Rebuild every object of a block from the source objects and repair objects that arrived. */
+/**
+ * Rebuild every object of a block from the source objects and repair objects that arrived, with the
+ * code the repair objects' codec names. A codec with no decoder here, or repair objects of more than
+ * one codec, is a failure.
+ */
 export function decodeBlock(b: BlockInput): Result<Uint8Array[]> {
   const lay = layoutBlock(b.sizes, b.symbolSize ?? SYMBOL_SIZE);
   const symbols = new Map<number, Uint8Array>();
+  let codec: number | undefined;
   for (const [j, payload] of b.repair) {
     const r = parseRepairObject(payload);
-    if (r.codec !== CODEC_ISAL) return { ok: false, reason: `repair codec ${r.codec}, this decoder is ISA-L (2)` };
+    if (!hasCoder(r.codec)) return { ok: false, reason: `repair codec ${r.codec} has no decoder here` };
+    if (codec !== undefined && r.codec !== codec) {
+      return { ok: false, reason: `repair objects of codecs ${codec} and ${r.codec} in one block` };
+    }
+    codec = r.codec;
     if (r.symbol.length !== lay.symbolSize) {
       return { ok: false, reason: `repair symbol ${r.symbol.length} B, layout expects ${lay.symbolSize} B` };
     }
     symbols.set(r.index ?? j, r.symbol);
   }
-  const rec = recoverSymbols(lay.k, availableSymbols(lay, b.objects), symbols);
+  const recover = codec === undefined ? recoverSymbols : coderFor(codec).recover;
+  const rec = recover(lay.k, availableSymbols(lay, b.objects), symbols);
   return rec.ok ? { ok: true, value: fromSymbols(lay, rec.value) } : rec;
 }
