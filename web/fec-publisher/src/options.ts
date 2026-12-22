@@ -14,6 +14,7 @@ export const PUBLISHER_OPTIONS = {
   "pace-source": { type: "string", default: "0.5" }, "pace-repair": { type: "string", default: "0.4" },
   "serve-fetch": { type: "boolean", default: false }, "fetch-window": { type: "string", default: String(FETCH_WINDOW_S) },
   "fetch-share": { type: "string", default: String(FETCH_SHARE) }, "fetch-kbps": { type: "string" },
+  coder: { type: "string", default: "isal" },
 } as const;
 
 /**

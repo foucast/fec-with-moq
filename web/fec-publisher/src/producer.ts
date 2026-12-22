@@ -6,7 +6,7 @@
 
 import { encode, MAX_N } from "fec-decoder/src/encoder.ts";
 import { layoutBlock, toSymbols, SYMBOL_SIZE } from "fec-decoder/src/layout.ts";
-import { DATAGRAM_MAX_PAYLOAD } from "fec-decoder/src/wire.ts";
+import { CODEC_ISAL, DATAGRAM_MAX_PAYLOAD } from "fec-decoder/src/wire.ts";
 import { repairObjects, repairTrackName, rungSlices, sourceObjects,
   type TrackObject } from "fec-decoder/src/schedule.ts";
 
@@ -17,11 +17,12 @@ export interface Datagram extends TrackObject { track: string }
 /**
  * Block b's datagrams: its source, then its repair. A generator, so the repair is encoded (`enc`)
  * only when the consumer asks for the datagram after the last source one: a sender that awaits each
- * send has all the source out before encoding starts.
+ * send has all the source out before encoding starts. Source and repair carry `codec`, the wire id
+ * of the code `enc` computes.
  */
 export function* blockDatagrams(b: number, objects: Uint8Array[], rungFracs: number[], blocksPerGroup = 1,
-                                enc = encode): Generator<Datagram> {
-  for (const o of sourceObjects(b, objects, blocksPerGroup)) yield { track: SOURCE_TRACK, ...o };
+                                enc = encode, codec = CODEC_ISAL): Generator<Datagram> {
+  for (const o of sourceObjects(b, objects, blocksPerGroup, codec)) yield { track: SOURCE_TRACK, ...o };
   if (rungFracs.length === 0) return;
   const sizes = objects.map((o) => o.length);
   const lay = layoutBlock(sizes, SYMBOL_SIZE);
@@ -29,7 +30,7 @@ export function* blockDatagrams(b: number, objects: Uint8Array[], rungFracs: num
   const repair = enc(toSymbols(lay, objects), slices[slices.length - 1].stop);
   for (const [r, s] of slices.entries()) {
     const track = repairTrackName(r + 1);
-    for (const o of repairObjects(b, s, sizes, repair, blocksPerGroup)) yield { track, ...o };
+    for (const o of repairObjects(b, s, sizes, repair, blocksPerGroup, codec)) yield { track, ...o };
   }
 }
 

@@ -9,9 +9,11 @@ import { decodeFetchHeader18, decodeFetchObject18, encodeFetchEndOfRange18, enco
   MessageParam, RequestError18, resolveJoiningFetchRange, vi64EncodingLength, writeVi64, type Fetch, type FetchAcceptOptions,
   type FetchObjectFields, type FetchObjectPrior18, type GroupOrder, type SubscriptionFilter } from "@openmoq/transport";
 import type { MoqtConnection } from "@openmoq/webtransport";
-import { MediaBlocks } from "../src/media.ts";
+import { MediaBlocks, unpackLocObject } from "../src/media.ts";
 import { BlockCollector } from "../src/collector.ts";
-import { blockDatagrams, type Datagram } from "../src/producer.ts";
+import { blockDatagrams, SOURCE_TRACK, type Datagram } from "../src/producer.ts";
+import { CODEC_ISAL, CODEC_SWIF, parseRepairObject } from "fec-decoder/src/wire.ts";
+import type { CoderName } from "fec-decoder/src/catalog.ts";
 import { CATALOG_FETCH_GROUPS, FETCH_STALL_S, FecPublisher } from "../src/publisher.ts";
 import { filterWindow, requestedFilter, subscribeOkParams, type Location } from "../src/filter.ts";
 
@@ -96,7 +98,9 @@ class FakeConn {
   async rejectSubscribe() {}
   /** A write in progress: as the session's datagram writer, a second one at once fails. */
   private writing = false;
-  async sendDatagram(alias: bigint, group: bigint, object: bigint) {
+  /** Each datagram's payload, in the order of `datagrams`. */
+  payloads: Uint8Array[] = [];
+  async sendDatagram(alias: bigint, group: bigint, object: bigint, payload?: Uint8Array) {
     if (this.writing) throw new Error("Invalid state: WritableStream is locked");
     const d = { alias, group, object };
     const at = performance.now();
@@ -105,6 +109,7 @@ class FakeConn {
     try { if (ms) await new Promise((r) => setTimeout(r, ms)); } finally { this.writing = false; }
     this.onDatagram(d);
     this.datagrams.push(d);
+    if (payload) this.payloads.push(payload);
     this.times.push(at);
   }
   streams: { alias: bigint; group: bigint; firstObject?: boolean; objects: bigint[]; props: Uint8Array[]; end?: string }[] = [];
@@ -248,6 +253,36 @@ async function run(subscribe: (c: FakeConn) => void, plain?: string, take?: (p: 
 
 const sentTo = (c: FakeConn, id: bigint) =>
   c.datagrams.filter((d) => d.alias === c.accepted.get(id)!.alias).map((d) => [Number(d.group), Number(d.object)]);
+
+for (const [coder, codec] of [[undefined, CODEC_ISAL], ["isal", CODEC_ISAL], ["swif", CODEC_SWIF]] as const) {
+  test(`coder ${coder ?? "(default)"}: every src and repair datagram carries codec ${codec}, and lost source comes back`, async () => {
+    const c = new FakeConn();
+    const pub = new FecPublisher({ url: "", namespace: "ns", media, catalog: new Uint8Array([1]), rungs: RUNGS,
+      blocks: 6, log: () => {}, coder: coder as CoderName | undefined });
+    pub.attach(c as unknown as MoqtConnection);
+    const ids = new Map(["src", "rep1", "rep2", "rep3"].map((t) => [c.subscribe(t), t]));
+    await pub.serve();
+    await pub.done;
+    await pub.stop();
+    const track = new Map([...ids].map(([id, t]) => [c.accepted.get(id)!.alias, t]));
+    assert.equal(c.payloads.length, c.datagrams.length);
+    assert.ok(c.payloads.every((p) => parseRepairObject(p).codec === codec));
+    const col = new BlockCollector(media.blocksPerGroup);
+    c.datagrams.forEach((d, i) => {
+      const t = track.get(d.alias)!;
+      if (t === SOURCE_TRACK && Number(d.object) % 256 % 3 === 1) return;   // every third source symbol lost
+      col.add(t, Number(d.group), Number(d.object), c.payloads[i]);
+    });
+    assert.ok(col.blockIds().length > 0);
+    for (const b of col.blockIds()) {
+      const r = col.decode(b);
+      assert.equal(r.status, "recovered", r.status === "lost" ? `block ${b}: ${r.reason}` : "");
+      if (r.status === "recovered") {
+        r.objects.forEach((o, i) => assert.equal(Buffer.compare(unpackLocObject(o).payload, media.payloads(b)[i]), 0, `block ${b} frame ${i}`));
+      }
+    }
+  });
+}
 
 test("filters: subscriptions made in group 0's second block get what their filter selects", async () => {
   const ids: Record<string, bigint> = {};

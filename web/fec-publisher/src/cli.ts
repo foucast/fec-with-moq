@@ -1,11 +1,11 @@
 // node src/cli.ts --url https://127.0.0.1:4473/moq-relay --hash HEX --ns NS --media clip.mp4 [--rungs 0.15,0.15,0.15]
 // [--drop-src 0.05] [--seed 7] [--pace-source 0.5] [--pace-repair 0.4] [--serve-fetch [--fetch-window 30]
-// [--fetch-share 0.15 | --fetch-kbps K]] [--secs 60]
+// [--fetch-share 0.15 | --fetch-kbps K]] [--secs 60] [--coder isal|swif]
 // Pacing is on by default (0.5 / 0.4); --pace-source 0 --pace-repair 0 sends back to back.
 
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
-import { catalogJson } from "fec-decoder/src/catalog.ts";
+import { catalogJson, FEC_CODERS, type CoderName } from "fec-decoder/src/catalog.ts";
 import { SYMBOL_SIZE } from "fec-decoder/src/layout.ts";
 import { OBJECT_STRIDE } from "fec-decoder/src/schedule.ts";
 import { MediaBlocks } from "./media.ts";
@@ -18,7 +18,8 @@ const { values: a } = parseArgs({ options: PUBLISHER_OPTIONS, allowNegative: tru
 if (!a.url || !a.ns || !a.media) {
   console.error("usage: node src/cli.ts --url URL [--hash SHA256HEX] --ns NS --media CLIP.mp4 [--rungs F,F,F | --rungs ''] "
     + "[--objects 12] [--gap 0.2] [--gop-frames N] [--drop-src P] [--seed N] [--pace-source 0.5] [--pace-repair 0.4] "
-    + "[--serve-fetch | --no-serve-fetch] [--fetch-window 30] [--fetch-share 0.15 | --fetch-kbps K] [--secs S]");
+    + "[--serve-fetch | --no-serve-fetch] [--fetch-window 30] [--fetch-share 0.15 | --fetch-kbps K] [--secs S] "
+    + "[--coder isal|swif]");
   process.exit(2);
 }
 
@@ -31,6 +32,8 @@ if (paceWhy) refuse(paceWhy);
 const fetchOpts = fetchOptions(a);
 const fetchWhy = fetchError(fetchOpts);
 if (fetchWhy) refuse(fetchWhy);
+if (!Object.hasOwn(FEC_CODERS, a.coder)) refuse(`--coder ${a.coder}: isal (Reed-Solomon) or swif`);
+const coder = a.coder as CoderName;
 const track = readVideoTrack(new Uint8Array(readFileSync(a.media)));
 let media!: MediaBlocks;
 try { media = new MediaBlocks(track, n, gapS, a["gop-frames"] ? Number(a["gop-frames"]) : n); }
@@ -40,14 +43,14 @@ const limits = blockLimitErrors(media.blocks.map((_, b) => media.objects(b, Date
 if (limits.length) refuse(`${limits.length} block(s) can't be sent:\n  ${limits.slice(0, 10).join("\n  ")}`);
 const catalog = catalogJson(media.catalogMedia(), {
   nObjects: n, gapS, rungs, symbolSize: SYMBOL_SIZE, source: SOURCE_TRACK, objectStride: OBJECT_STRIDE,
-  plain: a["plain-track"] || null,
+  plain: a["plain-track"] || null, coder,
 });
 const say = (l: string) => console.log(`${new Date().toISOString()} ${l}`);
 say(`MEDIA ${a.media}: ${media.blocks.length} blocks of ${n}, ${media.blocksPerGroup} per group, codec ${track.codec} `
-  + `${track.width}x${track.height}@${track.fps}; catalog ${catalog.length} B; rungs [${rungs}]; drop-src ${a["drop-src"]}; pace source ${a["pace-source"]} repair ${a["pace-repair"]}`);
+  + `${track.width}x${track.height}@${track.fps}; catalog ${catalog.length} B; coder ${coder}; rungs [${rungs}]; drop-src ${a["drop-src"]}; pace source ${a["pace-source"]} repair ${a["pace-repair"]}`);
 
 const pub = new FecPublisher({
-  url: a.url, certHash: a.hash, namespace: a.ns, media, catalog, rungs, plain: a["plain-track"] || undefined,
+  url: a.url, certHash: a.hash, namespace: a.ns, media, catalog, rungs, coder, plain: a["plain-track"] || undefined,
   catalogIntervalS: Number(a["catalog-interval"]),
   drop: sourceDropper(Number(a["drop-src"]), Number(a.seed)),
   paceSource, paceRepair,
