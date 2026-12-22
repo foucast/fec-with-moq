@@ -145,6 +145,32 @@ test("codec 2 source datagrams with codec 3 repair: the block is refused, not de
   }
 });
 
+test("the catalog's codec 3: a datagram of another codec is malformed and dropped; the rest decodes", () => {
+  const ds = swifDatagrams(0);
+  const relabel = new Set([3, 50, 90]);
+  const c = new BlockCollector(1, CODEC_SWIF);
+  for (const d of ds) {
+    if (!isSrc(d) || !relabel.has(d.j)) { c.add(d.track, d.group, d.object, d.payload); continue; }
+    const q = Uint8Array.from(d.payload);
+    q[0] = 2;
+    c.add(d.track, d.group, d.object, q);
+  }
+  assert.equal(c.malformed, relabel.size);
+  const r = c.decode(0);
+  assert.equal(r.status, "recovered", r.status === "lost" ? r.reason : "");
+  sameBytes(r.status === "recovered" && r.objects, swifObjects, "object");
+});
+
+test("the catalog's codec 2 with codec 3 datagrams: every datagram is malformed, no block is gathered", () => {
+  const ds = swifDatagrams(0);
+  const c = collect(ds, () => true);
+  const rs = new BlockCollector(1, 2);
+  for (const d of ds) rs.add(d.track, d.group, d.object, d.payload);
+  assert.equal(rs.malformed, ds.length);
+  assert.deepEqual(rs.blockIds(), []);
+  assert.equal(c.malformed, 0);
+});
+
 test("a codec 1 (zfec) block is refused, not decoded", () => {
   const sizes = [700, 900];
   const c = new BlockCollector();

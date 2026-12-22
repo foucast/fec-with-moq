@@ -58,6 +58,19 @@ for (const b of V.blocks) {
     assert.deepEqual(r.objects, objects);
   });
 
+  test(`block ${b.block}: with the catalog's codec 2 the collector gives the same outcome and bytes`, () => {
+    const lostSrc = new Set([0, 3, 7]);
+    const outcome = (c: BlockCollector) => {
+      for (const x of blockDatagrams(b.block, objects, RUNGS)) {
+        if (!(x.track === SOURCE_TRACK && lostSrc.has(x.object))) c.add(x.track, x.group, x.object, x.payload);
+      }
+      return c.decode(b.block);
+    };
+    const named = new BlockCollector(1, 2);
+    assert.deepEqual(outcome(named), outcome(new BlockCollector()));
+    assert.equal(named.malformed, 0);
+  });
+
   test(`block ${b.block}: more source lost than repair received -> lost, not thrown`, () => {
     const c = new BlockCollector();
     for (const x of blockDatagrams(b.block, objects, RUNGS)) {

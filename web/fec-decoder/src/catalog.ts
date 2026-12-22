@@ -13,6 +13,15 @@ export const FEC_CODERS = {
 
 export type CoderName = keyof typeof FEC_CODERS;
 
+/**
+ * The wire codec id of the code an x-fec object names: its scheme must be a known coder's, and its
+ * codec, 2 when absent, that coder's. Undefined otherwise.
+ */
+export function xFecCodec(x: { scheme?: unknown; codec?: unknown }): number | undefined {
+  const codec = x.codec ?? CODEC_ISAL;
+  return Object.values(FEC_CODERS).find((c) => c.scheme === x.scheme && c.codec === codec)?.codec;
+}
+
 export interface CatalogMedia {
   codec: string;
   width: number;

@@ -8,8 +8,8 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 import {
-  catalog, catalogJson, type CatalogMedia, type CatalogOptions, formatG, packagingMetadata, parsePackagingMetadata,
-  formatJsonFloat, roundHalfEvenTo, toCatalogJson,
+  catalog, catalogJson, type CatalogMedia, type CatalogOptions, type CatalogTrack, formatG, packagingMetadata, parsePackagingMetadata,
+  formatJsonFloat, roundHalfEvenTo, toCatalogJson, xFecCodec,
 } from "../src/catalog.ts";
 
 interface Case extends CatalogOptions { media: CatalogMedia; json: string }
@@ -56,6 +56,20 @@ test("coder swif: the reference catalogs with scheme rlc-gf256, and codec 3 in x
     assert.equal(new TextDecoder().decode(catalogJson(c.media, { ...c, coder: "isal" })), c.json);
     const src = catalog(c.media, { ...c, coder: "swif" }).tracks.find((t) => t.packaging === "x-fec-source")!;
     assert.equal(parsePackagingMetadata(src.packagingMetadata as string)["codec"], undefined);
+  }
+});
+
+test("xFecCodec: the codec of the scheme and codec x-fec names, 2 when codec is absent, else undefined", { skip }, () => {
+  const xfec = (o: CatalogOptions & { media: CatalogMedia }) =>
+    catalog(o.media, o).tracks.find((t) => t.packaging === "x-fec-source")!["x-fec"] as Record<string, unknown>;
+  for (const c of v!.cases) {
+    assert.equal(xFecCodec(JSON.parse(c.json).tracks.find((t: CatalogTrack) => t.packaging === "x-fec-source")["x-fec"]), 2);
+    assert.equal(xFecCodec(xfec({ ...c, coder: "swif" })), 3);
+  }
+  assert.equal(xFecCodec({ scheme: "rs-cauchy-gf256" }), 2);
+  for (const x of [{ scheme: "rs-cauchy-gf256", codec: 3 }, { scheme: "rlc-gf256", codec: 2 }, { scheme: "rlc-gf256" },
+    { scheme: "rs-cauchy-gf256", codec: 1 }, { scheme: "rs-vandermonde", codec: 2 }, { codec: 2 }, {}]) {
+    assert.equal(xFecCodec(x), undefined, JSON.stringify(x));
   }
 });
 
