@@ -31,7 +31,9 @@ export class BlockCollector {
     let p = this.blocks.get(b);
     if (!p) this.blocks.set(b, p = { sizes: r.sizes, codecs: new Set(), source: new Map(), repair: new Map() });
     p.codecs.add(r.codec);
-    (track === SOURCE_TRACK ? p.source : p.repair).set(j, r.symbol);
+    // a repair object in the INDEXED form carries its global repair index; its object id may then be
+    // its position in the rung
+    if (track === SOURCE_TRACK) p.source.set(j, r.symbol); else p.repair.set(r.index ?? j, r.symbol);
   }
 
   blockIds(): number[] {
