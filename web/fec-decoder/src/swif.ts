@@ -14,7 +14,7 @@ import { TinyMT32 } from "./tinymt32.ts";
 export const MAX_REPAIR_KEY = 0xffff;
 
 /** The coefficients of source columns 0..k-1 in the repair symbol with this repair key. */
-export function swifCoefs(repairKey: number, k: number): Uint8Array {
+export function swifCoefRow(repairKey: number, k: number): Uint8Array {
   if (!Number.isInteger(repairKey) || repairKey < 0 || repairKey > MAX_REPAIR_KEY) {
     throw new RangeError(`need 0 <= repair key <= ${MAX_REPAIR_KEY}; got ${repairKey}`);
   }
@@ -31,13 +31,13 @@ export function swifCoefs(repairKey: number, k: number): Uint8Array {
   return row;
 }
 
-/** COEFS[j * MAX_N + i] = swifCoefs(j, MAX_N)[i], built on first use. */
+/** COEFS[j * MAX_N + i] = swifCoefRow(j, MAX_N)[i], built on first use. */
 let COEFS: Uint8Array | undefined;
 
 function coefTable(): Uint8Array {
   if (!COEFS) {
     COEFS = new Uint8Array(MAX_N * MAX_N);
-    for (let j = 0; j < MAX_N; j++) COEFS.set(swifCoefs(j, MAX_N), j * MAX_N);
+    for (let j = 0; j < MAX_N; j++) COEFS.set(swifCoefRow(j, MAX_N), j * MAX_N);
   }
   return COEFS;
 }
