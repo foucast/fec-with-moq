@@ -10,6 +10,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 import { decodeBlock } from "../src/decoder.ts";
 import { encode } from "../src/encoder.ts";
+import { encodeSwif } from "../src/swif.ts";
+import { CODEC_SWIF, parseRepairObject } from "../src/wire.ts";
 import { layoutBlock, toSymbols } from "../src/layout.ts";
 import {
   address, cutBlocks, OBJECT_STRIDE, repairAddress, repairObjects, repairTrackName, roundHalfEven, rungSlices,
@@ -135,6 +137,36 @@ test("sourceObjects and repairObjects equal the reference objects for the last b
     assert.ok(r.ok, r.ok ? "" : r.reason);
     assert.deepEqual(r.value, objects);
     assert.equal(src.length, layoutBlock(c.sizes).k);
+  }
+});
+
+test("codec 3: the same addresses, every source and repair object carries codec 3, rung 2 alone rebuilds a lost object", { skip }, () => {
+  for (const c of v!.objects) {
+    const objects = c.objects.map((s) => new Uint8Array(Buffer.from(s, "base64")));
+    const slices = rungSlices(layoutBlock(c.sizes).k, c.fracs);
+    const src = sourceObjects(c.b, objects, c.bpg, CODEC_SWIF);
+    const addr = (xs: TrackObject[]) => xs.map((x) => [x.group, x.object, x.groupStart]);
+    assert.deepEqual(addr(src), c.source.map((r) => r.slice(0, 3)));
+    // the source symbols are the codec 2 ones: only the codec byte differs
+    src.forEach((x, j) => {
+      const r = parseRepairObject(x.payload);
+      assert.equal(r.codec, CODEC_SWIF, `source object ${j}`);
+      assert.equal(r.index, null);
+      assert.deepEqual(r.symbol, parseRepairObject(sourceObjects(c.b, objects, c.bpg)[j].payload).symbol);
+    });
+    const repair = encodeSwif(toSymbols(layoutBlock(c.sizes), objects), slices.at(-1)!.stop);
+    const rungs = slices.map((s) => repairObjects(c.b, s, c.sizes, repair, c.bpg, CODEC_SWIF));
+    rungs.forEach((r, i) => assert.deepEqual(addr(r), c.repair[i].map((x) => x.slice(0, 3)), `rung ${i + 1}`));
+    assert.ok(rungs.flat().every((x) => parseRepairObject(x.payload).codec === CODEC_SWIF));
+
+    // rung 1 not received: rung 2, placed by locate(), must decode with its global repair indices
+    const wire = new Map<number, Uint8Array>();
+    for (const x of rungs[1]) wire.set(locate(x.group, x.object, c.bpg)[1], x.payload);
+    const received = new Map(objects.map((o, i) => [i, o]));
+    received.delete(c.sizes.indexOf(Math.min(...c.sizes)));
+    const r = decodeBlock({ sizes: c.sizes, objects: received, repair: wire });
+    assert.ok(r.ok, r.ok ? "" : r.reason);
+    assert.deepEqual(r.value, objects);
   }
 });
 

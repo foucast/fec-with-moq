@@ -3,7 +3,7 @@
 // Object q * OBJECT_STRIDE + j. Rungs split the repair symbols into consecutive slices.
 
 import { layoutBlock, toSymbols } from "./layout.ts";
-import { packRepairObject } from "./wire.ts";
+import { CODEC_ISAL, packRepairObject } from "./wire.ts";
 
 /** The object ids of one block within a group of several. */
 export const OBJECT_STRIDE = 256;
@@ -74,22 +74,26 @@ export function cutBlocks<T>(items: T[], isKey: (item: T) => boolean, n: number,
   return { blocks, blocksPerGroup: gop / n };
 }
 
-/** What the datagram source track writes for block b: one plain repair-format object per source symbol. */
-export function sourceObjects(b: number, objects: Uint8Array[], blocksPerGroup = 1): TrackObject[] {
+/**
+ * What the datagram source track writes for block b: one plain repair-format object per source symbol,
+ * with the codec of the block's repair.
+ */
+export function sourceObjects(b: number, objects: Uint8Array[], blocksPerGroup = 1,
+                              codec = CODEC_ISAL): TrackObject[] {
   const sizes = objects.map((o) => o.length);
   return toSymbols(layoutBlock(sizes), objects).map((sym, j) => {
     const [group, object, groupStart] = address(b, j, blocksPerGroup);
-    return { group, object, groupStart, payload: packRepairObject(sizes, sym) };
+    return { group, object, groupStart, payload: packRepairObject(sizes, sym, codec) };
   });
 }
 
 /** What a repair rung's track writes for block b: repair[j] for each j of its slice, object id from j. */
 export function repairObjects(b: number, slice: Slice, sizes: number[], repair: Uint8Array[],
-                              blocksPerGroup = 1): TrackObject[] {
+                              blocksPerGroup = 1, codec = CODEC_ISAL): TrackObject[] {
   const out: TrackObject[] = [];
   for (let j = slice.start; j < slice.stop; j++) {
     const [group, object, groupStart] = repairAddress(b, j - slice.start, j, blocksPerGroup);
-    out.push({ group, object, groupStart, payload: packRepairObject(sizes, repair[j]) });
+    out.push({ group, object, groupStart, payload: packRepairObject(sizes, repair[j], codec) });
   }
   return out;
 }
