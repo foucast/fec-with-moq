@@ -25,7 +25,8 @@ building.
   32-bit output for each column i = 0..k-1, drawn again while it is 0 (RFC 8681 Sections 3.5-3.6). A
   coefficient depends only on (j, i), so a shorter block uses a prefix of the same row.
 - Repair object: `codec:u8 | n_objects:u8 | size[i]:u16 … | [index:u16 if codec & 0x80] | symbol`,
-  big-endian; codec 2 = ISA-L, codec 3 = RFC 8681 (`src/wire.ts`). Source symbols sent as datagrams
+  big-endian; codec 2 = ISA-L, codec 3 = the RFC 8681 code in this format, without RFC 8681's Repair
+  FEC Payload ID (`src/wire.ts`). Source symbols sent as datagrams
   use the same format with the block's codec. The codes produce different repair bytes, so a block is
   decoded only with the code its repair objects name; zfec objects (codec 1), unknown ids and a block
   that mixes codecs are refused.
@@ -96,7 +97,7 @@ The tests run against reference vectors in `test/`, generated from the Python re
 - `encoder-vectors.json`: the encoder's edges: k = 1, m = 0, k + m = 256, 1-byte and 1099-byte
   symbols, a padded last symbol, 255 objects, a 65535 B object.
 - Codec 3 (foucast/fec-with-moq `3d690a3`): `swif-coefs-vectors.json` (TinyMT32 outputs, the
-  coefficients for keys 0 to 1000 and k up to 256, two encoded blocks), `swif-encoder-vectors.json`
+  coefficients for keys 0, 1, 2, 255 and 1000 with k up to 256, three encoded blocks), `swif-encoder-vectors.json`
   (the encoder's edges, as for codec 2) and `swif-vectors.json` (blocks k = 5, 20, 125 and 129 with
   the same kinds of decode cases as `vectors.json`, and a plain and an INDEXED codec 3 repair object).
 
