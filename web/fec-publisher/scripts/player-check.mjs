@@ -1,7 +1,8 @@
 // The Playa FEC test page (examples/fec-with-moq/index.html of foucast/moq-playa, branch fec-with-moq-v2),
 // headless in the system Chrome, for SECS seconds; prints the page's record (state, frames, gaps, FEC
 // counters) with the checks below, and exits 1 if one fails: at least --min-frames frames decoded (1);
-// with the FEC stage on, at most --max-abandoned blocks (0) abandoned or missing, at any loss; with
+// with the FEC stage on, at most --max-abandoned blocks (0) abandoned or missing, at any loss, and no
+// symbol whose codec differs from the catalog's (wrongCodec 0); with
 // --drop-src P > 0 (the loss the publisher was started with) also source lost and blocks recovered.
 // --demo opens demo.html instead (Playa's default catalogBootstrap, no cb) and reads
 // the player's stats and fecStats() from it. --bootstrap-clean runs Playa at the debug log level and
@@ -69,6 +70,7 @@ const checks = [[`framesDecoded >= ${minFrames}`, (last.framesDecoded ?? 0) >= m
 if (a.fec !== "") {
   checks.push([`fec.blocksAbandoned + fec.blocksMissing <= ${maxAbandoned}`,
     fec != null && (fec.blocksAbandoned ?? 0) + (fec.blocksMissing ?? 0) <= maxAbandoned]);
+  checks.push(["fec.wrongCodec == 0", (fec?.wrongCodec ?? 0) === 0]);
 }
 if (drop > 0) {
   checks.push(["fec.sourceLost > 0", (fec?.sourceLost ?? 0) > 0], ["fec.blocksRecovered > 0", (fec?.blocksRecovered ?? 0) > 0]);
