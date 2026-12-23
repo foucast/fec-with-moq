@@ -62,7 +62,8 @@ const draws = (run?.frames ?? []).map((f) => f[0]);
 const gaps = draws.slice(1).map((t, i) => t - draws[i]);
 const fec = run?.fec;
 const keep = ["blocksSeen", "blocksWhole", "blocksRecovered", "blocksAbandoned", "blocksMissing", "blocksSkipped",
-  "framesReleased", "framesDropped", "sourceSymbols", "sourceLost", "repairSymbols", "decodeCount", "decodeFailures"];
+  "framesReleased", "framesDropped", "sourceSymbols", "sourceLost", "repairSymbols", "wrongCodec", "decodeCount",
+  "decodeFailures"];
 const drop = Number(a["drop-src"]), maxAbandoned = Number(a["max-abandoned"]), minFrames = Number(a["min-frames"]);
 const checks = [[`framesDecoded >= ${minFrames}`, (last.framesDecoded ?? 0) >= minFrames]];
 if (a.fec !== "") {
