@@ -448,7 +448,8 @@ PLAYA=/path/to/moq-playa node scripts/player-check.mjs --page http://127.0.0.1:P
 `--fec N` is the number of repair rungs the player takes (`0`: FEC stage on, no repair; `''`: FEC off,
 the player plays the plain `video` track). The output is
 the page's record: state, frames decoded, gaps between drawn frames, and the FEC stage's counters
-(`blocksWhole`, `blocksRecovered`, `blocksAbandoned`, `sourceLost`, `repairSymbols`), with `ok` and the
+(`blocksWhole`, `blocksRecovered`, `blocksAbandoned`, `sourceLost`, `repairSymbols`, and `wrongCodec`, the
+symbols dropped because their codec is not the catalog's), with `ok` and the
 checks that `failed`; it exits 1 if one fails. At least `--min-frames` frames (1) must be decoded. With
 the FEC stage on, at most `--max-abandoned` blocks (0) may be abandoned or missing, at any loss; with
 `--drop-src P` (the loss the publisher was started with) the FEC stage must also have lost source and
