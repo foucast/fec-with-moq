@@ -100,11 +100,11 @@ async def run_pub(a):
                                                      reason="track ended"), fin=True)
                 except Exception as e:        # noqa: BLE001
                     say(f"publish_done {name}: {e!r}")
-            s.publish_namespace_done(namespace=s._make_namespace_tuple(a.ns), request_id=getattr(r, "request_id", None))
+            s.publish_namespace_done(namespace=a.ns, request_id=getattr(r, "request_id", None))
             say("END clean: PUBLISH_DONE x%d + PUBLISH_NAMESPACE_DONE" % len(subs))
             await asyncio.sleep(2)
         elif a.end == "nsdone":
-            s.publish_namespace_done(namespace=s._make_namespace_tuple(a.ns), request_id=getattr(r, "request_id", None))
+            s.publish_namespace_done(namespace=a.ns, request_id=getattr(r, "request_id", None))
             say("END nsdone: PUBLISH_NAMESPACE_DONE only")
             await asyncio.sleep(5)
         elif a.end == "hang":

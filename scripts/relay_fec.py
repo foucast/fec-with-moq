@@ -59,9 +59,9 @@ from collections import defaultdict
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
 
 from aiomoqt.client import MOQTClient  # noqa: E402
-from aiomoqt.track import SubscribedTrack, TrackState  # noqa: E402
-from aiomoqt.types import (FilterType, MOQTMessageType, ObjectStatus, ParamType,  # noqa: E402
-                           StreamResetCode, parse_draft_spec)
+from aiomoqt.track import SubscribedTrack  # noqa: E402
+from aiomoqt.types import (FilterType, MOQTMessageType, ObjectStatus, StreamResetCode,  # noqa: E402
+                           parse_draft_spec)
 from aiomoqt.utils.logger import set_log_level  # noqa: E402
 from aiomoqt.utils.url import parse_relay_url  # noqa: E402
 
@@ -361,17 +361,17 @@ class CatalogFetchServer(fmoq.FetchServer):
     REQUEST_ERROR INVALID_RANGE before the first group, for a Start after the Largest Object and
     for an End before the Start, and FETCH_OK's End Location from the same rules. aiomoqt's
     ObjectHistory interface can neither refuse a FETCH nor set the End Location: both come from
-    PublishedTrack._fetch_range, so this overrides it. A Joining FETCH's range is still resolved
-    by aiomoqt against the subscription's Joining Location."""
+    PublishedTrack.fetch_range() (public since aiomoqt 0.15.0rc8), so this overrides it. A Joining
+    FETCH's range is still resolved by aiomoqt against the subscription's Joining Location."""
 
-    def _fetch_range(self, session, msg):
+    def fetch_range(self, session, msg):
         from aiomoqt.messages.fetch import _is_joining
-        from aiomoqt.track import _FetchRefused
+        from aiomoqt.track import FetchRefused
         from aiomoqt.types import RequestErrorCode
-        if session._profile.fetch_location_filter:      # draft 20+: aiomoqt's LOCATION_FILTER rules
-            return super()._fetch_range(session, msg)
+        if session.negotiated_draft >= 20:              # aiomoqt's LOCATION_FILTER rules
+            return super().fetch_range(session, msg)
         if _is_joining(msg.fetch_type):
-            start, _, end = super()._fetch_range(session, msg)
+            start, _, end = super().fetch_range(session, msg)
         else:
             start = (msg.start_group or 0, msg.start_object or 0)
             end = (msg.end_group or 0, msg.end_object or 0)
@@ -379,40 +379,11 @@ class CatalogFetchServer(fmoq.FetchServer):
         r = catalog_fetch(start, end, None if largest is None else largest[0], self._history.held,
                           False)
         if "invalid" in r:
-            raise _FetchRefused(RequestErrorCode.INVALID_RANGE, r["invalid"])
+            raise FetchRefused(RequestErrorCode.INVALID_RANGE, r["invalid"])
         # the last Location served, inclusive; at least the start, so an empty range ([3.2, 3.2)
         # or [3.1, 3.5)) is FETCH_OK and no objects, not aiomoqt's "start after" refusal
         last = (end[0], 1 << 62) if end[1] == 0 else (end[0], end[1] - 1)
         return start, max(start, min(last, largest)), r["end"]
-
-
-class PrioSubscribedTrack(SubscribedTrack):
-    """SubscribedTrack whose direct SUBSCRIBE carries a subscriber priority.
-    aiomoqt 0.11.1's SubscribedTrack.subscribe() does not pass one through, though
-    session.subscribe() takes it (d16: SUBSCRIBER_PRIORITY parameter). This is the
-    direct-subscribe branch of SubscribedTrack.subscribe() with priority added."""
-    def __init__(self, *args, priority=None, **kw):
-        super().__init__(*args, **kw)
-        self.sub_priority = priority
-
-    async def subscribe(self, timeout: float = 30.0, **_):
-        if self.sub_priority is None:
-            return await super().subscribe(timeout=timeout)
-        if self.on_object:
-            self.session.on_object_received = self.on_object
-        params = {}
-        if self.auth_token is not None:
-            params[ParamType.AUTH_TOKEN] = self.auth_token
-        ok = await self.session.subscribe(
-            namespace=self.namespace, track_name=self.trackname, forward=1,
-            priority=self.sub_priority, filter_type=FilterType.LATEST_OBJECT,
-            parameters=params, wait_response=True)
-        if getattr(ok, "track_alias", None) is not None:
-            self.track_alias = ok.track_alias
-            if self.on_object:
-                self.session.register_object_handler(self.track_alias, self.on_object)
-        self._watch_done(getattr(ok, "request_id", None))
-        self.state = TrackState.SUBSCRIBED
 
 
 _Size = Size     # the name the arrivals pickles of earlier runs refer to
@@ -926,7 +897,7 @@ async def run_pub(a):
                 sub.subscribe_request_id = rid
                 sub.subscribers.add(rid)
                 track._send_publish_done(sess)
-            session.publish_namespace_done(namespace=session._make_namespace_tuple(a.ns),
+            session.publish_namespace_done(namespace=a.ns,
                                            request_id=getattr(reply, "request_id", None))
             await asyncio.sleep(1.0)
             say(f"EXIT clean: PUBLISH_DONE on {len(ending)} subscriptions after the linger, "
@@ -1168,11 +1139,11 @@ async def run_sub(a):
         # Repair rungs first, so no early repair datagram beats its handler.
         for n in names:
             is_src = n == a.source_track
-            t = PrioSubscribedTrack(session, namespace=a.ns, trackname=n,
-                                    on_object=make_cb(SOURCE_TRACK if is_src else n),
-                                    priority=a.prio_src if is_src else a.prio_rep)
+            t = SubscribedTrack(session, namespace=a.ns, trackname=n,
+                                on_object=make_cb(SOURCE_TRACK if is_src else n))
             t.on_done = lambda msg, n=n: done_t.setdefault(n, time.monotonic())
-            await t.subscribe(timeout=a.subscribe_timeout)
+            await t.subscribe(timeout=a.subscribe_timeout,
+                              priority=a.prio_src if is_src else a.prio_rep)
             tracks[n] = t
             alias_name[t.track_alias] = SOURCE_TRACK if is_src else n
         say(f"SUBSCRIBED {a.label} ns={a.ns} tracks={','.join(names)}")
@@ -1219,9 +1190,9 @@ async def run_sub(a):
                     subs = []
                     for r in range(1, a.take + 1):
                         n = repair_track_name(r)
-                        t = PrioSubscribedTrack(session, namespace=a.ns, trackname=n,
-                                                on_object=make_cb(n), priority=a.prio_rep)
-                        await t.subscribe(timeout=a.subscribe_timeout)
+                        t = SubscribedTrack(session, namespace=a.ns, trackname=n,
+                                            on_object=make_cb(n))
+                        await t.subscribe(timeout=a.subscribe_timeout, priority=a.prio_rep)
                         alias_name[t.track_alias] = n
                         tracks[f"{n}#{len(adapt_events)}"] = t
                         subs.append(t)
