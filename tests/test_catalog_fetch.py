@@ -120,6 +120,7 @@ class Session:
     objects the response stream would carry."""
 
     def __init__(self):
+        self.negotiated_draft = 18
         self._profile = SimpleNamespace(fetch_location_filter=False, fetch_timed_out_range=False, vi64=False)
         self._request_cancel_handlers = {}
         self._requests = {}
