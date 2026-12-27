@@ -1926,7 +1926,8 @@ def main():
 
     def common(q):
         # OpenMoQ's public relays: GTM routes the name to the nearest one (issue #1).
-        # Raw QUIC (moqt://) for pub; sub also takes https://lb.moqx.akaleapi.net/moq-relay.
+        # Raw QUIC (moqt://) or WebTransport (https://lb.moqx.akaleapi.net/moq-relay), for pub
+        # (aiomoqt >= 0.14) and sub alike.
         q.add_argument("--relay", default="moqt://lb.moqx.akaleapi.net:443/moq-relay")
         q.add_argument("--draft", type=parse_draft_spec, default=16)
         q.add_argument("--insecure", action="store_true", help="skip TLS verification of the relay")
