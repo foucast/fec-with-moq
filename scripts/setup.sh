@@ -20,9 +20,9 @@ pip install -q --upgrade pip
 
 # Editable so edits under vendor/aiomoqt take effect without reinstalling.
 # certifi and sortedcontainers come from PyPI as its dependencies. aiopquic is pinned to the
-# release this code is tested with: 0.8.0rc3, the first with per-connection congestion
-# control (aiomoqt 0.15.0rc3 requires >= 0.8.0rc3).
-pip install -e "./vendor/aiomoqt[test,examples]" "aiopquic==0.8.0rc3"
+# release this code is tested with: 0.8.0rc7, the lowest aiomoqt 0.15.0rc8
+# accepts.
+pip install -e "./vendor/aiomoqt[test,examples]" "aiopquic==0.8.0rc7"
 pip install -e ".[dev]"
 
 if [ -d vendor/swif-codec/src ]; then
