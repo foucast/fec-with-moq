@@ -606,10 +606,11 @@ class SubgroupByKeyDelivery(SubgroupDelivery):
             self._header = None
 
     async def write(self, group_id, object_id, payload, *, extensions=None, group_start=False,
-                    encoded=None, end_of_group=False):
+                    encoded=None, end_of_group=False, subgroup_start=False):
         # encoded: aiomoqt 0.13.2+'s shared per-object encoding cache; this delivery
         # encodes per stream itself. end_of_group (0.15+): the object ends its group, so its
-        # stream closes after it, as end_group() would.
+        # stream closes after it, as end_group() would. subgroup_start (0.15.0rc4+): not used,
+        # subgroup_of() decides where a subgroup starts.
         if callable(extensions):
             extensions = extensions(self.session)
         sg = self._subgroup_of(group_id, object_id)
@@ -684,7 +685,7 @@ EOG_ONLY = {"fecmoq-end-of-group-only": True}
 
 class EogDatagramDelivery(SubgroupDelivery):
     async def write(self, group_id, object_id, payload, *, extensions=None, group_start=False,
-                    encoded=None, end_of_group=False):
+                    encoded=None, end_of_group=False, subgroup_start=False):
         if extensions is EOG_ONLY or (isinstance(extensions, dict) and "fecmoq-end-of-group-only" in extensions):
             from aiomoqt.messages.data import ObjectDatagram
             from aiomoqt.types import ObjectStatus
@@ -710,7 +711,7 @@ class EogDatagramDelivery(SubgroupDelivery):
             return True
         return await super().write(group_id, object_id, payload, extensions=extensions,
                                    group_start=group_start, encoded=encoded,
-                                   end_of_group=end_of_group)
+                                   end_of_group=end_of_group, subgroup_start=subgroup_start)
 
 
 # --- FETCH answered by the publisher (relay_fec --serve-fetch, the default) ---------------
