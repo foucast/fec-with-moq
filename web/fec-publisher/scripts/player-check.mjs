@@ -2,7 +2,8 @@
 // headless in the system Chrome, for SECS seconds; prints the page's record (state, frames, gaps, FEC
 // counters) with the checks below, and exits 1 if one fails: at least --min-frames frames decoded (1);
 // with the FEC stage on, at most --max-abandoned blocks (0) abandoned or missing, at any loss, and no
-// symbol whose codec differs from the catalog's (wrongCodec 0); with
+// symbol whose codec differs from the catalog's (wrongCodec 0, listed in notChecked when the stage
+// doesn't report it); with
 // --drop-src P > 0 (the loss the publisher was started with) also source lost and blocks recovered.
 // --demo opens demo.html instead (Playa's default catalogBootstrap, no cb) and reads
 // the player's stats and fecStats() from it. --bootstrap-clean runs Playa at the debug log level and
@@ -66,11 +67,14 @@ const keep = ["blocksSeen", "blocksWhole", "blocksRecovered", "blocksAbandoned",
   "framesReleased", "framesDropped", "sourceSymbols", "sourceLost", "repairSymbols", "wrongCodec", "decodeCount",
   "decodeFailures"];
 const drop = Number(a["drop-src"]), maxAbandoned = Number(a["max-abandoned"]), minFrames = Number(a["min-frames"]);
+const notChecked = [];
 const checks = [[`framesDecoded >= ${minFrames}`, (last.framesDecoded ?? 0) >= minFrames]];
 if (a.fec !== "") {
   checks.push([`fec.blocksAbandoned + fec.blocksMissing <= ${maxAbandoned}`,
     fec != null && (fec.blocksAbandoned ?? 0) + (fec.blocksMissing ?? 0) <= maxAbandoned]);
-  checks.push(["fec.wrongCodec == 0", (fec?.wrongCodec ?? 0) === 0]);
+  // a FEC stage that doesn't count wrongCodec can't be checked for it: listed as not checked, not passed
+  if (fec?.wrongCodec !== undefined) checks.push(["fec.wrongCodec == 0", fec.wrongCodec === 0]);
+  else notChecked.push("fec.wrongCodec == 0 (the FEC stage reports no wrongCodec)");
 }
 if (drop > 0) {
   checks.push(["fec.sourceLost > 0", (fec?.sourceLost ?? 0) > 0], ["fec.blocksRecovered > 0", (fec?.blocksRecovered ?? 0) > 0]);
@@ -83,7 +87,7 @@ if (a["bootstrap-clean"]) {
 }
 const failed = checks.filter(([, ok]) => !ok).map(([c]) => c);
 console.log(JSON.stringify({
-  page: a.demo ? "demo.html" : `index.html cb=${a.cb}`, ok: failed.length === 0, failed,
+  page: a.demo ? "demo.html" : `index.html cb=${a.cb}`, ok: failed.length === 0, failed, notChecked,
   protocol: (run?.webtransport ?? []).map((w) => w.protocol),
   wtErrors: (run?.webtransport ?? []).map((w) => w.error).filter(Boolean),
   state: run?.state,

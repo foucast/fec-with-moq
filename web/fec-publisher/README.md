@@ -452,7 +452,8 @@ the page's record: state, frames decoded, gaps between drawn frames, and the FEC
 symbols dropped because their codec is not the catalog's), with `ok` and the
 checks that `failed`; it exits 1 if one fails. At least `--min-frames` frames (1) must be decoded. With
 the FEC stage on, at most `--max-abandoned` blocks (0) may be abandoned or missing, at any loss, and
-`wrongCodec` must be 0, as in subscribe-check; with
+`wrongCodec` must be 0, as in subscribe-check (a FEC stage that doesn't report `wrongCodec` gets that
+check listed in `notChecked`, not passed); with
 `--drop-src P` (the loss the publisher was started with) the FEC stage must also have lost source and
 recovered blocks. The frames floor is the caller's: 30 s of a 60 fps clip is 1800 frames. On the
 shared, loaded 4-CPU machine, headless Chrome decoded 1738 to 1776 of them at 360p but
