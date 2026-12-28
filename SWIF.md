@@ -190,14 +190,14 @@ against the Python coder.
 
 ### 5.1 Specification
 
-- **Codec id** in the repair payload: 3 (`CODEC_SWIF`), first byte as for ISA-L: `codec` in the low 7 bits, `0x80` = INDEXED (u16 global repair index after the sizes). `parseRepairObject` and `packRepairObject` must accept 3.
+- **Codec id** in the repair payload: 3 (`CODEC_SWIF`), first byte as for ISA-L: `codec` in the low 7 bits, `0x80` = INDEXED (u16 global repair index after the sizes). `parseRepairObject` and `packRepairObject` must accept 3. Source symbols sent as datagrams use the same header (`pack_repair`), so they carry codec 3 too.
 - **Repair key**: the global repair index j (repair object id `q*256 + j`), used as a 16-bit TinyMT32 seed (`(uint16_t)` in swif-codec). With k + m <= 256 it is always below 256.
 - **Coefficient** of source column i in repair symbol j: `tinymt32_init(seed = j)`, then for i = 0 .. k-1 draw `tinymt32_generate_uint32() & 0xFF` until the value is non-zero (swif-codec: dense mode, `dt = 15`, `m = 8`). It depends only on (j, i): coefficient rows are prefixes of each other.
 - **TinyMT32** parameters (from `swif_prng.c`): `mat1 = 0x8f7011ee`, `mat2 = 0xfc78ff1f`, `tmat = 0x3793fdff`; initialisation and the 8 pre-rounds as in `tinymt32_init`.
 - **Field**: GF(2^8), polynomial 0x11d, the same as `gf256.ts`.
 - **Encoding**: repair j = sum over i of `coef(j, i) * symbol_i`; the symbols of a block are the 1100-byte (default) symbols of `layoutBlock`, equal length; the encoder takes symbols, not raw objects.
 - **Decoding**: the code is not MDS. With the symbols known, build the syndrome of each available repair symbol, then pick an independent subset of the repair symbols by elimination (the lowest-numbered e are singular about 0.3 % of the time, then use more). If no subset determines all the missing symbols, return a failure and wait for more repair; never throw on data.
-- **Catalog**: for swif `scheme = "rlc-gf256"` and `codec = 3` in the track's `x-fec` object and in `packagingMetadata`; for ISA-L nothing changes (`rs-cauchy-gf256`, `codec: 2`). The Python side is `catalog_json(..., coder="swif")` in `media.py` and `ts.py`.
+- **Catalog**: for swif `scheme = "rlc-gf256"` and `codec = 3` in the source track's `x-fec` object. In the media catalog (`media.py`), `packagingMetadata` carries the scheme too, but not `codec`; the MPEG-TS catalog (`ts.py`) has no `packagingMetadata`. For ISA-L nothing changes (`rs-cauchy-gf256`, `codec: 2`). The Python side is `catalog_json(..., coder="swif")` in `media.py` and `ts.py`.
 - **Limits**: k + m <= 256; keys below 65536; at most 255 objects per header and 65535 bytes per object, as before.
 - Do not change the ISA-L paths or the existing ISA-L vectors (`git diff` on them must stay empty).
 
@@ -234,8 +234,8 @@ Other files to take, all in the repository: `native/golden/swif_coefs.json` (coe
 the C code), `native/fecmoq_swif.c` and `vendor/swif-codec/src/swif_prng.[ch]` and
 `swif_coding_coefficients.c` (the reference to port), `src/fecmoq/codec.py` (`SwifCoder`,
 `_swif_coeffs`), `src/fecmoq/wire.py`, `src/fecmoq/media.py` and `ts.py` (`catalog_json`).
-Settings: `FECMOQ_CODER=swif` (and `--coder swif`) selects the coder on the publisher and the
-receiver, which must agree; `FECMOQ_SWIF_LIB` points to a `libfecmoq_swif.so` elsewhere;
+Settings: `FECMOQ_CODER=swif` selects the coder on the publisher and the receiver, which must
+agree (`relay_fec.py` has no `--coder` option); `FECMOQ_SWIF_LIB` points to a `libfecmoq_swif.so` elsewhere;
 `FECMOQ_ENCODE` must stay `batch` for swif. `scripts/setup.sh`, `native/Makefile` and
 `.gitignore` carry the build configuration.
 
