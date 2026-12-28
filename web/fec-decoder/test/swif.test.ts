@@ -5,8 +5,9 @@
 // cases on its block 0 where exactly e repair symbols fail and e + 1 succeed (each confirmed once with
 // the Python reference decoder), and a seeded fuzz of the failure rate.
 //
-// swif-coefs-vectors.json holds the 30-case coefficient set (keys 0, 1, 2, 255, 1000; k up to 256). The
-// generator now copies a 20-case golden set (keys 0 to 3, k up to 130), which agrees on the 15 cases they share.
+// swif-coefs-vectors.json holds 30 coefficient cases (keys 0, 1, 2, 255, 1000; k up to 256). The generator
+// copies native/golden/swif_coefs.json, 20 cases (keys 0 to 3, k up to 130), which agree on the 15 cases
+// both have.
 //
 //   node --test test/swif.test.ts
 

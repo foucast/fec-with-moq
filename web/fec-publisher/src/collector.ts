@@ -99,7 +99,7 @@ export interface Received { track: string; group: number; object: number; payloa
 
 /**
  * Every datagram into the collector, and what arrived per track and per block. A datagram dropped for
- * its codec is left out of what arrived; one that doesn't parse is still counted, as before.
+ * its codec is left out of what arrived; one that doesn't parse is still counted.
  */
 export function gather(collector: BlockCollector, datagrams: Iterable<Received>, blocksPerGroup: number):
     { counts: Record<string, number>; got: Map<number, Record<string, number>>; arrivals: Arrival[] } {
