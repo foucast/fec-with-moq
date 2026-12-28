@@ -96,7 +96,7 @@ The tests run against reference vectors in `test/`, generated from the Python re
   (`test/media.test.ts`).
 - `encoder-vectors.json`: the encoder's edges: k = 1, m = 0, k + m = 256, 1-byte and 1099-byte
   symbols, a padded last symbol, 255 objects, a 65535 B object.
-- Codec 3 (foucast/fec-with-moq `3d690a3`): `swif-coefs-vectors.json` (TinyMT32 outputs, the
+- Codec 3 (foucast/fec-with-moq `58c72d1`): `swif-coefs-vectors.json` (TinyMT32 outputs, the
   coefficients for keys 0, 1, 2, 255 and 1000 with k up to 256, three encoded blocks), `swif-encoder-vectors.json`
   (the encoder's edges, as for codec 2) and `swif-vectors.json` (blocks k = 5, 20, 125 and 129 with
   the same kinds of decode cases as `vectors.json`, and a plain and an INDEXED codec 3 repair object).

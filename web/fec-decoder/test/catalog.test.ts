@@ -46,7 +46,7 @@ test("catalogJson equals the reference catalogs byte for byte", { skip }, () => 
 
 test("coder swif: the reference catalogs with scheme rlc-gf256, and codec 3 in x-fec only", { skip }, () => {
   // The SWiF bytes equal the Python reference implementation's (fecmoq media.catalog_json with coder="swif",
-  // foucast/fec-with-moq 3d690a3) for every case: the generator writes coder="isal" only, so they were
+  // foucast/fec-with-moq 58c72d1) for every case: the generator writes coder="isal" only, so they were
   // compared once with its coder switched to "swif", not committed.
   for (const c of v!.cases) {
     const want = c.json.replace('"scheme": "rs-cauchy-gf256", "codec": 2', '"scheme": "rlc-gf256", "codec": 3')

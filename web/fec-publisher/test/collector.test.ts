@@ -44,7 +44,7 @@ test("leastLastBlock: 32 s at 0.2 s a block from the first block after SUBSCRIBE
   assert.equal(leastLastBlock(span("src", 1, 9, 5), 10, 32, 0.2), undefined);
 });
 
-// The vectors are generated from the Python reference implementation (fecmoq) by scripts/fec_vectors.py (foucast/fec-with-moq 3d690a3).
+// The vectors are generated from the Python reference implementation (fecmoq) by scripts/fec_vectors.py (foucast/fec-with-moq 58c72d1).
 const swifBlock = (JSON.parse(readFileSync(new URL("../../fec-decoder/test/swif-vectors.json", import.meta.url), "utf8")) as
   { blocks: { k: number; sizes: number[]; objects: string[]; repair_objects: string[] }[] }).blocks[2];
 const swifObjects = swifBlock.objects.map((s) => new Uint8Array(Buffer.from(s, "base64")));
@@ -88,7 +88,7 @@ const isSrc = (d: Datagram) => d.track === SOURCE_TRACK;
 
 test("codec 3: exactly as many repair symbols as lost ones is lost when they don't decode, one more recovers", () => {
   // lost source symbols 91 and 123 with repair 0 and 1 fail, with 0, 1 and 2 succeed (confirmed with the
-  // Python reference decoder, fecmoq SwifCoder.decode, foucast/fec-with-moq 3d690a3)
+  // Python reference decoder, fecmoq SwifCoder.decode, foucast/fec-with-moq 58c72d1)
   const ds = swifDatagrams(0);
   const lostSrc = (d: Datagram) => isSrc(d) && (d.j === 91 || d.j === 123);
   const two = collect(ds, (d) => !lostSrc(d) && (isSrc(d) || d.j < 2)).decode(0);

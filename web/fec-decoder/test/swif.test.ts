@@ -62,7 +62,7 @@ test("TinyMT32: the first 50 outputs for seed 1 equal RFC 8682 Section 2.3", () 
 
 for (const { seed, outputs } of coefsVectors.tinymt32_raw as { seed: number; outputs: number[] }[]) {
   test(`swif-coefs-vectors.json tinymt32_raw: seed ${seed}`, () => {
-    // The vectors are generated from the Python reference implementation (fecmoq) by scripts/fec_swif_vectors.py (foucast/fec-with-moq 3d690a3).
+    // The vectors are generated from the Python reference implementation (fecmoq) by scripts/fec_swif_vectors.py (foucast/fec-with-moq 58c72d1).
     assert.deepEqual(draw(seed, outputs.length), outputs);
   });
 }
@@ -77,14 +77,14 @@ const coefCases: CoefCase[] = coefsVectors.coefficients.cases;
 
 for (const c of coefCases) {
   test(`swif-coefs-vectors.json coefficients: key ${c.key}, k = ${c.k}`, () => {
-    // The vectors are generated from the Python reference implementation (fecmoq) by scripts/fec_swif_vectors.py (foucast/fec-with-moq 3d690a3).
+    // The vectors are generated from the Python reference implementation (fecmoq) by scripts/fec_swif_vectors.py (foucast/fec-with-moq 58c72d1).
     assert.deepEqual(Array.from(swifCoefRow(c.key, c.k)), c.coefficients);
     if (c.key < 256) assert.deepEqual(Array.from({ length: c.k }, (_, i) => swifCoef(c.key, i)), c.coefficients);
   });
 }
 
 test("coefficients: for every key of swif-coefs-vectors.json, a shorter k is a prefix of the longest row", () => {
-  // The vectors are generated from the Python reference implementation (fecmoq) by scripts/fec_swif_vectors.py (foucast/fec-with-moq 3d690a3).
+  // The vectors are generated from the Python reference implementation (fecmoq) by scripts/fec_swif_vectors.py (foucast/fec-with-moq 58c72d1).
   for (const key of new Set(coefCases.map((c) => c.key))) {
     const rows = coefCases.filter((c) => c.key === key);
     const longest = swifCoefRow(key, Math.max(...rows.map((r) => r.k)));
@@ -143,7 +143,7 @@ interface EncoderCase { name: string; k: number; m: number; symbol_size: number;
 const encoderCases: EncoderCase[] = encoderVectors.cases;
 
 test("swif-encoder-vectors.json: codec swif, and the edge cases are there", () => {
-  // The vectors are generated from the Python reference implementation (fecmoq) by scripts/fec_encoder_vectors.py (foucast/fec-with-moq 3d690a3).
+  // The vectors are generated from the Python reference implementation (fecmoq) by scripts/fec_encoder_vectors.py (foucast/fec-with-moq 58c72d1).
   assert.equal(encoderVectors.codec, "swif");
   const has = (f: (c: EncoderCase) => boolean) => encoderCases.some(f);
   assert.ok(has((c) => c.k === 1), "k = 1");
@@ -155,7 +155,7 @@ test("swif-encoder-vectors.json: codec swif, and the edge cases are there", () =
 
 for (const c of encoderCases) {
   test(`swif-encoder-vectors.json ${c.name}: repair, packed and packed_indexed`, () => {
-    // The vectors are generated from the Python reference implementation (fecmoq) by scripts/fec_encoder_vectors.py (foucast/fec-with-moq 3d690a3).
+    // The vectors are generated from the Python reference implementation (fecmoq) by scripts/fec_encoder_vectors.py (foucast/fec-with-moq 58c72d1).
     const lay = layoutBlock(c.sizes, c.symbol_size);
     assert.equal(lay.k, c.k);
     assert.equal(lay.k * c.symbol_size - c.sizes.reduce((a, s) => a + s, 0), c.padding);
@@ -170,7 +170,7 @@ interface CoefsBlock { name: string; k: number; m: number; sizes: number[]; obje
   repair_objects: string[] }
 for (const b of coefsVectors.blocks as CoefsBlock[]) {
   test(`swif-coefs-vectors.json blocks ${b.name}: repair and repair objects`, () => {
-    // The vectors are generated from the Python reference implementation (fecmoq) by scripts/fec_swif_vectors.py (foucast/fec-with-moq 3d690a3).
+    // The vectors are generated from the Python reference implementation (fecmoq) by scripts/fec_swif_vectors.py (foucast/fec-with-moq 58c72d1).
     const lay = layoutBlock(b.sizes, SYMBOL_SIZE);
     assert.equal(lay.k, b.k);
     const repair = encodeSwif(toSymbols(lay, b.objects.map(bytes)), b.m);
@@ -187,7 +187,7 @@ const swifBlocks: SwifBlock[] = swifVectors.blocks;
 
 for (const b of swifBlocks) {
   test(`swif-vectors.json ${b.name}: the encoder gives the repair objects`, () => {
-    // The vectors are generated from the Python reference implementation (fecmoq) by scripts/fec_vectors.py (foucast/fec-with-moq 3d690a3).
+    // The vectors are generated from the Python reference implementation (fecmoq) by scripts/fec_vectors.py (foucast/fec-with-moq 58c72d1).
     const lay = layoutBlock(b.sizes, b.symbol_size);
     assert.equal(lay.k, b.k);
     const repair = encodeSwif(toSymbols(lay, b.objects.map(bytes)), b.m);
@@ -233,7 +233,7 @@ function decodeCase(b: SwifBlock, missing: number[], available: number[]) {
 
 for (const b of swifBlocks) for (const [n, c] of b.cases.entries()) {
   test(`swif-vectors.json ${b.name} case ${n} (${c.name}): ${c.expect}`, () => {
-    // The vectors are generated from the Python reference implementation (fecmoq) by scripts/fec_vectors.py (foucast/fec-with-moq 3d690a3).
+    // The vectors are generated from the Python reference implementation (fecmoq) by scripts/fec_vectors.py (foucast/fec-with-moq 58c72d1).
     const { lay, symbols, res } = decodeCase(b, c.missing_symbols, c.repair_available);
     if (c.lost_objects) {
       const received = new Map(b.objects.map((o, i) => [i, bytes(o)] as const).filter(([i]) => !c.lost_objects!.includes(i)));
@@ -252,7 +252,7 @@ interface WireCase { name: string; object: string; codec: number; indexed: boole
   index: number | null; symbol: string; length: number }
 for (const w of swifVectors.wire as WireCase[]) {
   test(`swif-vectors.json wire ${w.name}: parseRepairObject reads the codec 3 layout, packRepairObject writes it again`, () => {
-    // The vectors are generated from the Python reference implementation (fecmoq) by scripts/fec_vectors.py (foucast/fec-with-moq 3d690a3).
+    // The vectors are generated from the Python reference implementation (fecmoq) by scripts/fec_vectors.py (foucast/fec-with-moq 58c72d1).
     const p = bytes(w.object);
     assert.equal(p.length, w.length);
     assert.equal(w.codec, CODEC_SWIF);
@@ -266,7 +266,7 @@ for (const w of swifVectors.wire as WireCase[]) {
 
 // arm-B block 0 of swif-vectors.json (k = 125): the lowest e repair symbols are dependent on the missing
 // columns, so exactly e fail and e + 1 succeed. Each outcome was confirmed once with the Python
-// reference decoder (fecmoq SwifCoder.decode, foucast/fec-with-moq 3d690a3).
+// reference decoder (fecmoq SwifCoder.decode, foucast/fec-with-moq 58c72d1).
 const HARDER: [missing: number[], fail: number[], ok: number[]][] = [
   [[91, 123], [0, 1], [0, 1, 2]],
   [[20, 22, 24, 29, 34, 83], [0, 1, 2, 3, 4, 5], [0, 1, 2, 3, 4, 5, 6]],
@@ -274,7 +274,7 @@ const HARDER: [missing: number[], fail: number[], ok: number[]][] = [
 ];
 for (const [missing, fail, ok] of HARDER) {
   test(`swif-vectors.json arm-B block 0, lost ${missing}: repair 0..${fail.length - 1} fail, 0..${ok.length - 1} succeed`, () => {
-    // The vectors are generated from the Python reference implementation (fecmoq) by scripts/fec_vectors.py (foucast/fec-with-moq 3d690a3).
+    // The vectors are generated from the Python reference implementation (fecmoq) by scripts/fec_vectors.py (foucast/fec-with-moq 58c72d1).
     const b = swifBlocks[2];
     assert.equal(b.k, 125);
     const bad = decodeCase(b, missing, fail).res;
