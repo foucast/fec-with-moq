@@ -74,7 +74,7 @@ for (const [codec, blocks] of [[CODEC_SWIF, swif], [CODEC_ISAL, isal]] as const)
   for (const b of blocks) for (const c of b.cases.filter((c) => c.lost_objects)) {
     test(`decodeBlock, codec ${codec}, ${b.name} (${c.name}): ${c.expect}`, () => {
       // The vectors are generated from the Python reference implementation (fecmoq) by scripts/fec_vectors.py
-      // (foucast/fec-with-moq: swif-vectors.json at 3d690a3, vectors.json at 7f0cef9).
+      // (foucast/fec-with-moq: swif-vectors.json at 58c72d1, vectors.json at 7f0cef9).
       const { objects, block } = input(b, c.lost_objects!, c.repair_available);
       assert.ok([...block.repair.values()].every((p) => parseRepairObject(p).codec === codec));
       const r = decodeBlock(block);
@@ -85,7 +85,7 @@ for (const [codec, blocks] of [[CODEC_SWIF, swif], [CODEC_ISAL, isal]] as const)
 }
 
 test("decodeBlock: codec 3 repair objects are not decoded as codec 2", () => {
-  // The vectors are generated from the Python reference implementation (fecmoq) by scripts/fec_vectors.py (foucast/fec-with-moq 3d690a3).
+  // The vectors are generated from the Python reference implementation (fecmoq) by scripts/fec_vectors.py (foucast/fec-with-moq 58c72d1).
   const b = swif[2];
   const { objects, block } = input(b, [3, 7], b.repair_objects.map((_, j) => j));
   const asIsal = new Map([...block.repair].map(([j, p]) => {
@@ -125,7 +125,7 @@ test("decodeBlock: repair objects of two codecs in one block are refused, in eit
 });
 
 test("decodeBlock: a codec 1 (zfec) block is refused, not decoded", () => {
-  // The vectors are generated from the Python reference implementation (fecmoq) by scripts/fec_vectors.py (foucast/fec-with-moq 3d690a3).
+  // The vectors are generated from the Python reference implementation (fecmoq) by scripts/fec_vectors.py (foucast/fec-with-moq 58c72d1).
   const b = swif[0];
   const { block } = input(b, [0], [0, 1, 2]);
   const zfec = new Map([...block.repair].map(([j, p]) => [j, packRepairObject(b.sizes, parseRepairObject(p).symbol, CODEC_ZFEC)]));
@@ -135,7 +135,7 @@ test("decodeBlock: a codec 1 (zfec) block is refused, not decoded", () => {
 });
 
 test("decodeBlock: an unknown codec id (0, 4 and up) is a failure, not an exception", () => {
-  // The vectors are generated from the Python reference implementation (fecmoq) by scripts/fec_vectors.py (foucast/fec-with-moq 3d690a3).
+  // The vectors are generated from the Python reference implementation (fecmoq) by scripts/fec_vectors.py (foucast/fec-with-moq 58c72d1).
   const b = swif[0];
   const { block } = input(b, [0], [0, 1, 2]);
   for (const id of [0, 4, 5, 0x7f]) for (const flag of [0, 0x80]) {
@@ -151,7 +151,7 @@ test("decodeBlock: an unknown codec id (0, 4 and up) is a failure, not an except
 });
 
 test("decodeBlock, codec 3: INDEXED repair objects keyed by their position in the rung decode with the global index", () => {
-  // The vectors are generated from the Python reference implementation (fecmoq) by scripts/fec_vectors.py (foucast/fec-with-moq 3d690a3).
+  // The vectors are generated from the Python reference implementation (fecmoq) by scripts/fec_vectors.py (foucast/fec-with-moq 58c72d1).
   // Rung 1 (global indices 0..18) is not received; rung 2 arrives with object ids 0..18, its position in
   // the rung, and the global index 19 + n in the payload. Keyed by the object id, the coefficients
   // would be rung 1's.
