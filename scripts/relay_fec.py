@@ -365,12 +365,11 @@ class CatalogFetchServer(fmoq.FetchServer):
     FETCH's range is still resolved by aiomoqt against the subscription's Joining Location."""
 
     def fetch_range(self, session, msg):
-        from aiomoqt.messages.fetch import _is_joining
         from aiomoqt.track import FetchRefused
-        from aiomoqt.types import RequestErrorCode
+        from aiomoqt.types import FetchType, RequestErrorCode
         if session.negotiated_draft >= 20:              # aiomoqt's LOCATION_FILTER rules
             return super().fetch_range(session, msg)
-        if _is_joining(msg.fetch_type):
+        if msg.fetch_type in (FetchType.RELATIVE_JOINING, FetchType.ABSOLUTE_JOINING):
             start, _, end = super().fetch_range(session, msg)
         else:
             start = (msg.start_group or 0, msg.start_object or 0)
