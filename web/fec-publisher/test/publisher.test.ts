@@ -699,6 +699,7 @@ type Seen = Datagram & { block: number };
 interface MediaRun { c: FakeConn; pub: FecPublisher; lines: string[]; seen: Seen[] }
 interface MediaOptions {
   window?: number; rungs?: number[]; media?: MediaBlocks; blocks?: number; fetchKbps?: number; fetchShare?: number; plain?: string;
+  coder?: CoderName;
   at?: (d: Seen, r: MediaRun) => void; drop?: (d: Datagram) => boolean;
   /** Runs before the blocks start. */
   setup?: (r: MediaRun) => void;
@@ -708,7 +709,7 @@ async function mediaPub(o: MediaOptions = {}): Promise<MediaRun> {
   const m = o.media ?? media;
   const r = { c: new FakeConn(), lines: [], seen: [] } as unknown as MediaRun;
   r.pub = new FecPublisher({ url: "", namespace: "ns", media: m, catalog: CATALOG, rungs: o.rungs ?? RUNGS, blocks: o.blocks ?? 6,
-    catalogIntervalS: 3600, plain: o.plain, serveFetch: true, fetchWindowS: (o.window ?? 100) * m.gapS,
+    catalogIntervalS: 3600, plain: o.plain, coder: o.coder, serveFetch: true, fetchWindowS: (o.window ?? 100) * m.gapS,
     fetchKbps: "fetchKbps" in o ? o.fetchKbps : 1e6, fetchShare: o.fetchShare,
     clock: () => Date.now(), log: (l) => r.lines.push(l),
     drop: (d) => {
@@ -969,6 +970,34 @@ test("media FETCH: a src datagram dropped before sending is served, and a block 
   const b1 = got.decode(1);
   assert.equal(b1.status, "intact");
   assert.equal(b1.status === "intact" && b1.objects.length, 12);
+});
+
+test("media FETCH with --coder swif: the rungs' answers carry codec 3 and recover source lost on the subscription", async () => {
+  // block 1: 3 source symbols lost on src, no rung subscribed
+  const r = await mediaPub({ coder: "swif", drop: (d) => d.track === "src" && d.group === 0 && d.object >= 256 && d.object < 259,
+    setup: ({ c }) => { c.subscribe("src"); } });
+  const { c } = r;
+  const got = new BlockCollector(2, CODEC_SWIF);
+  for (const d of c.datagrams) {
+    got.add("src", Number(d.group), Number(d.object),
+      r.seen.find((s) => s.track === "src" && s.group === Number(d.group) && s.object === Number(d.object))!.payload);
+  }
+  assert.equal(got.decode(1).status, "lost");
+  for (const t of ["rep1", "rep2", "rep3"]) {
+    const a = await answer(c, c.standalone(t, [0, 256], [0, 512]));
+    assert.deepEqual(a.items, on(r, t, [1]), t);
+    for (const it of a.items!) {
+      const payload = Uint8Array.from(it.payload!);
+      assert.equal(parseRepairObject(payload).codec, CODEC_SWIF, `${t} ${it.g}.${it.o}`);
+      assert.equal(got.add(t, it.g, it.o, payload), "ok");
+    }
+  }
+  assert.equal(got.codecMismatch, 0);
+  const b1 = got.decode(1);
+  assert.equal(b1.status, "recovered", b1.status === "lost" ? b1.reason : "");
+  if (b1.status === "recovered") {
+    b1.objects.forEach((o, i) => assert.equal(Buffer.compare(unpackLocObject(o).payload, media.payloads(1)[i]), 0, `frame ${i}`));
+  }
 });
 
 test("media FETCH: End of Track is 0 while the last block's repair is queued, and after a stop() before or during the last block", async () => {

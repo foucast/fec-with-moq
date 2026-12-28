@@ -17,9 +17,10 @@
 //
 // --fetch TRACK:G0-G1[:desc] (repeatable) sends a standalone FETCH of groups G0 to G1 of `src` or a rung once
 // --secs have passed, still subscribed (in descending group order with :desc), and waits up to
-// --fetch-secs for each to end. It fails unless each gets FETCH_OK and FIN, every fetched object the
-// subscription also received has the same bytes, and every object the subscription received in the range
-// is fetched or inside an End of Unknown Range (missedByFetch, read in Location order); the blocks of the
+// --fetch-secs for each to end. It fails unless each gets FETCH_OK and FIN, every fetched object carries
+// the catalog's codec, every fetched object the subscription also received has the same bytes, and every
+// object the subscription received in the range is fetched or inside an End of Unknown Range
+// (missedByFetch, read in Location order); the blocks of the
 // fetched groups are decoded with the subscription's datagrams alone and with the fetched objects added,
 // and it fails if a decoded frame differs from the clip.
 //
@@ -273,15 +274,15 @@ const fetchFailures: string[] = [];
 if (trackFetches.length) {
   const live = new Map<string, Uint8Array>();
   for (const [alias, group, object, payload] of received) live.set(`${aliasTrack.get(alias)} ${group}.${object}`, payload);
-  const withFetch = new BlockCollector(bpg);
+  const withFetch = new BlockCollector(bpg, codec);
   for (const [alias, group, object, payload] of received) withFetch.add(aliasTrack.get(alias) ?? `alias${alias}`, group, object, payload);
   const blocks = new Set<number>();
   for (const f of trackFetches) {
     const reply = f.id === undefined ? undefined : replies.get(f.id);
     const ok = reply?.type === "FETCH_OK" ? reply : undefined, err = reply?.type === "REQUEST_ERROR" ? reply : undefined;
-    let same = 0, differ = 0, notLive = 0;
+    let same = 0, differ = 0, notLive = 0, wrongCodec = 0;
     for (const [g, o, payload] of f.objects) {
-      withFetch.add(f.track, g, o, payload);
+      if (withFetch.add(f.track, g, o, payload) === "codec") wrongCodec++;
       blocks.add(blockOf(g, o));
       const l = live.get(`${f.track} ${g}.${o}`);
       if (!l) notLive++; else if (Buffer.compare(l, payload) === 0) same++; else differ++;
@@ -293,11 +294,12 @@ if (trackFetches.length) {
     const missed = missedByFetch(onTrack, f.items, spec.descending, Number(spec.from), Number(spec.to), end).map(([g, o]) => `${g}.${o}`);
     fetchOut.push({ spec: f.spec, id: f.id?.toString(), fetchOk: end ? end.join(".") : null, endOfTrack: ok?.endOfTrack ?? null,
       requestError: err ? `${err.errorCode} ${err.errorReason}` : null, objects: f.objects.length, unknown: f.unknown.map((u) => u.join(".")),
-      sameBytes: same, differ, notInSubscription: notLive, missed: missed.length, missedDetail: missed.slice(0, 10),
+      sameBytes: same, differ, notInSubscription: notLive, codecMismatch: wrongCodec, missed: missed.length, missedDetail: missed.slice(0, 10),
       terminal: f.terminal ?? null, ms: f.ms ?? null, error: f.error ?? null });
     if (!ok) fetchFailures.push(`FETCH ${f.spec}: no FETCH_OK (${err ? `REQUEST_ERROR ${err.errorCode} ${err.errorReason}` : f.error ?? "no reply"})`);
     else if (f.terminal !== "fin") fetchFailures.push(`FETCH ${f.spec}: stream ended ${f.terminal ?? "never"}, not FIN`);
     if (differ) fetchFailures.push(`FETCH ${f.spec}: ${differ} object(s) differ from the subscription's`);
+    if (wrongCodec) fetchFailures.push(`FETCH ${f.spec}: ${wrongCodec} object(s) of a codec other than the catalog's ${codec}`);
     if (missed.length) fetchFailures.push(`FETCH ${f.spec}: ${missed.length} object(s) the subscription got neither fetched nor marked unknown`);
   }
   for (const b of [...blocks].sort((x, y) => x - y)) {

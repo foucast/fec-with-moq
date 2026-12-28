@@ -15,8 +15,9 @@ publishes a clip for a FEC player and for a player without FEC:
 wire; `swif` is the random linear code of RFC 8681, codec 3 (`web/fec-decoder`, "The codes it
 decodes"). The coder sets the catalog's `x-fec` `scheme` and `codec` (`rs-cauchy-gf256` and 2, or
 `rlc-gf256` and 3; `packagingMetadata` carries the scheme), the encoder, and the codec byte of every
-`src` and `rep` datagram. A receiver reads the code from the catalog, so no other setting is needed.
-Any other value is refused at startup (exit 2).
+`src` and `rep` datagram. A FETCH for `src` or a rung is answered with the datagrams' bytes as they
+were sent, so it carries the same codec. A receiver reads the code from the catalog, so no other
+setting is needed. Any other value is refused at startup (exit 2).
 
 The source objects are the clip's frames as `props_len:u16 | LOC properties | payload`, the LOC
 timestamp in the draft-18 encoding, a block of `--objects` frames every `--gap` seconds, frame i of
@@ -336,11 +337,11 @@ the catalog within the check's 10 s.
 
 `--fetch TRACK:G0-G1[:desc]` (repeatable) sends a standalone FETCH of groups G0 to G1 of `src` or a rung
 once `--secs` have passed, while still subscribed (`:desc` asks for descending group order), and waits up to `--fetch-secs` (30) for each to end. It
-fails unless each gets FETCH_OK and FIN, every fetched object the subscription also received has the
-same bytes, and every object the subscription received in the range was fetched or lies inside an End
+fails unless each gets FETCH_OK and FIN, every fetched object carries the catalog's codec, every fetched
+object the subscription also received has the same bytes, and every object the subscription received in the range was fetched or lies inside an End
 of Unknown Range, read in Location order as the publisher writes it: an ascending marker covers the
 range up to it, a descending one from it up to the oldest served group's last object. The output's `fetch` lists each answer (`objects`, `unknown`, `sameBytes`, `differ`,
-`notInSubscription`, `missed`, the time it took) and decodes the fetched groups' blocks with the
+`notInSubscription`, `codecMismatch`, `missed`, the time it took) and decodes the fetched groups' blocks with the
 subscription's datagrams alone and with the fetched objects added (`lostLive`, `repairedByFetch`,
 `lostWithFetch`), their frames compared with the clip. `blockDelayMs` is the median, p95 and maximum
 delay of a decoded block, from its slot (its first frame's LOC timestamp) to the arrival of its k-th
