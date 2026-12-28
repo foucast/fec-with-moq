@@ -226,8 +226,8 @@ test("catalogCollector: a catalog naming no code decoded here is refused", () =>
   }
 });
 
-// What arrived per track and per block, worked out the way subscribe-check did before codec checks:
-// every datagram counted. The reference for a run whose datagrams all carry the catalog's codec.
+// What arrived per track and per block with every datagram counted: what gather gives when every
+// datagram carries the catalog's codec.
 function counted(ds: Received[], bpg: number) {
   const counts: Record<string, number> = {};
   const got = new Map<number, Record<string, number>>();
@@ -246,7 +246,7 @@ function counted(ds: Received[], bpg: number) {
 const received = (ds: Datagram[]): Received[] => ds.map((d, i) => ({ track: d.track, group: d.group, object: d.object, payload: d.payload, at: i }));
 
 for (const [bpg, codec] of [[1, CODEC_SWIF], [10, CODEC_SWIF], [1, undefined]] as const) {
-  test(`gather, ${bpg} block(s) a group, catalog codec ${codec ?? "none"}: every datagram of the catalog's codec counted as before`, () => {
+  test(`gather, ${bpg} block(s) a group, catalog codec ${codec ?? "none"}: every datagram of the catalog's codec counted`, () => {
     const ds = received(swifDatagrams(13, bpg));
     ds.push({ track: SOURCE_TRACK, group: ds[0].group, object: 200, payload: Uint8Array.of(9, 0), at: ds.length });   // doesn't parse
     const c = new BlockCollector(bpg, codec);
@@ -257,7 +257,7 @@ for (const [bpg, codec] of [[1, CODEC_SWIF], [10, CODEC_SWIF], [1, undefined]] a
   });
 }
 
-test("gather: under a Reed-Solomon catalog every datagram of a Reed-Solomon block is counted as before, no failure", () => {
+test("gather: under a Reed-Solomon catalog every datagram of a Reed-Solomon block is counted, no failure", () => {
   const objects = Array.from({ length: 12 }, (_, i) => Uint8Array.from({ length: 600 + 400 * i }, (_, p) => (i + p) & 0xff));
   const lay = layoutBlock(objects.map((o) => o.length));
   const slices = rungSlices(lay.k, [0.15, 0.15, 0.15]);
