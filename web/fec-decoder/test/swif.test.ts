@@ -354,16 +354,19 @@ test("decoder: data that doesn't decode is a failure, not an exception; bad leng
   assert.throws(() => recoverSymbolsSwif(10, src, new Map([[0, repair[0]], [1, new Uint8Array(15)]])), RangeError);
   assert.throws(() => recoverSymbolsSwif(10, new Map([...src, [9, new Uint8Array(15)]]), new Map()), RangeError);
   assert.throws(() => recoverSymbolsSwif(0, src, new Map()), RangeError);
+  assert.throws(() => recoverSymbolsSwif(257, src, new Map()), RangeError);
 });
 
 test("decoder: a repair key above 255 is used with its own coefficient row", () => {
   const source = Array.from({ length: 3 }, (_, i) => new Uint8Array(4).fill(i + 7));
-  const sym = new Uint8Array(4);
-  const row = swifCoefRow(1000, 3);
-  source.forEach((s, i) => { for (let p = 0; p < 4; p++) sym[p] ^= mul(row[i], s[p]); });
-  const res = recoverSymbolsSwif(3, new Map([[0, source[0]], [2, source[2]]]), new Map([[1000, sym]]));
-  assert.ok(res.ok);
-  sameSymbols(res.value, source);
+  for (const key of [255, 256, 1000]) {
+    const sym = new Uint8Array(4);
+    const row = swifCoefRow(key, 3);
+    source.forEach((s, i) => { for (let p = 0; p < 4; p++) sym[p] ^= mul(row[i], s[p]); });
+    const res = recoverSymbolsSwif(3, new Map([[0, source[0]], [2, source[2]]]), new Map([[key, sym]]));
+    assert.ok(res.ok, `key ${key}`);
+    sameSymbols(res.value, source);
+  }
 });
 
 test("decoder: repair symbols are taken in ascending index, so a corrupted one beyond the e kept is not used", () => {
