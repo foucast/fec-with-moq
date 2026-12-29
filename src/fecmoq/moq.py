@@ -21,7 +21,7 @@ from aiomoqt.delivery import StreamMapping
 from aiomoqt.track import PublishedTrack
 
 from .codec import Coder, IsalIncrementalEncoder, SwifIncrementalEncoder, default_backend
-from .symbols import SPAN, erased_symbols, layout_block, to_symbols
+from .symbols import SPAN, SYMBOL_SIZE, erased_symbols, layout_block, to_symbols
 from .synth import P_HI, P_LO, object_sizes, objects
 from .wire import pack_repair
 
@@ -154,8 +154,10 @@ class BlockSchedule:
         g, o, _ = self.address(b, j)
         return g, o, n == 0 and b % self.blocks_per_group == 0
 
-    def __init__(self, *, seed, n_blocks, n_objects, gap_s, rung_fracs=(0.15, 0.15, 0.15), gop=0):
+    def __init__(self, *, seed, n_blocks, n_objects, gap_s, rung_fracs=(0.15, 0.15, 0.15), gop=0,
+                 symbol_size: int = SYMBOL_SIZE):
         self.seed, self.n_blocks, self.n_objects, self.gap_s = seed, n_blocks, n_objects, gap_s
+        self.symbol_size = symbol_size
         self.gop = gop
         self.rung_fracs = list(rung_fracs)
         self.has_source = False
@@ -180,6 +182,10 @@ class BlockSchedule:
             raise ValueError(f"FECMOQ_REPAIR_AFTER={self.repair_after!r}; expected sent or queued")
         self.sent_wait_s: dict[int, float] = {}
         self.sent_timeouts = 0
+
+    def layout(self, sizes):
+        """The symbol layout of a block with these object sizes."""
+        return layout_block(sizes, SPAN, self.symbol_size)
 
     def block(self, b: int) -> list[bytes]:
         return make_block(self.seed, b, self.n_objects, self.gop)
@@ -227,7 +233,7 @@ class BlockSchedule:
         objs = self.block(b)
         if self.encode_mode == "incremental":
             sizes = [len(o) for o in objs]
-            lay = layout_block(sizes, SPAN)
+            lay = self.layout(sizes)
             slices = rung_slices(lay.k, self.rung_fracs)
             enc_cls = IsalIncrementalEncoder if self.coder == "isal" else SwifIncrementalEncoder
             self._inc[b] = dict(sizes=sizes, lay=lay, slices=slices, syms=to_symbols(lay, objs),
@@ -281,7 +287,7 @@ class BlockSchedule:
         if b not in self._encoded:
             objs = self.block(b)
             sizes = [len(o) for o in objs]
-            lay = layout_block(sizes, SPAN)
+            lay = self.layout(sizes)
             slices = rung_slices(lay.k, self.rung_fracs)
             t = time.perf_counter()
             symbols = Coder(lay.k, slices[-1].stop, self.coder).encode(to_symbols(lay, objs))
@@ -354,7 +360,7 @@ def fetch_objects(sch, rung, g0: int, o0: int, g1: int, o1: int) -> list[tuple[i
                 blk = sch.block(b)
                 sizes = [len(x) for x in blk]
                 payload = {j: pack_repair(sizes, sym)
-                           for j, sym in enumerate(to_symbols(layout_block(sizes, SPAN), blk))}
+                           for j, sym in enumerate(to_symbols(sch.layout(sizes), blk))}
             else:
                 sizes, slices, repair = sch.repair(b)
                 payload = {j: pack_repair(sizes, repair[j]) for j in slices[rung - 1]}
@@ -513,7 +519,7 @@ class DatagramSourceTrack(SourceTrack):
             await sch.slot(b)
             objs = sch.begin_block(b)
             sizes = [len(o) for o in objs]
-            lay = layout_block(sizes, SPAN)
+            lay = sch.layout(sizes)
             owner = [_object_of_symbol(lay, j) for j in range(lay.k)]
             if self.pace and self.spread > 0:
                 key, span = owner, self.spread * self.gap_s / self.n_objects
@@ -571,7 +577,7 @@ class SymbolMirrorTrack(DatagramSourceTrack):
             await sch.slot(b)
             objs = sch.block(b)
             sizes = [len(o) for o in objs]
-            lay = layout_block(sizes, SPAN)
+            lay = sch.layout(sizes)
             for j, sym in enumerate(to_symbols(lay, objs)):
                 await self._spread_wait(b, _object_of_symbol(lay, j))
                 await out.write(b, j, pack_repair(sizes, sym), group_start=(j == 0))
@@ -648,11 +654,10 @@ class SymbolSubgroupSourceTrack(DatagramSourceTrack):
         starts = self._starts.get(b)
         if starts is None:
             sizes = [len(o) for o in self.schedule.block(b)]
-            starts = layout_block(sizes, SPAN).object_starts
+            starts = self.schedule.layout(sizes).object_starts
             self._starts[b] = starts
             self._starts.pop(b - 16, None)
-        from .symbols import SYMBOL_SIZE
-        return bisect_right(starts, j * SYMBOL_SIZE) - 1
+        return bisect_right(starts, j * self.schedule.symbol_size) - 1
 
     def _add_delivery(self, sub) -> None:
         if not hasattr(self, "_starts"):
@@ -768,7 +773,7 @@ def track_objects(sch, spec: FetchSpec, b: int) -> list[tuple]:
     if spec.kind in ("source", "mirror"):
         objs = sch.block(b)
         sizes = [len(o) for o in objs]
-        lay = layout_block(sizes, SPAN)
+        lay = sch.layout(sizes)
         for j, sym in enumerate(to_symbols(lay, objs)):
             if spec.kind == "mirror":
                 g, o = b, j

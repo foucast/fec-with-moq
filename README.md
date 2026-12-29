@@ -84,15 +84,17 @@ An MPEG transport stream travels as the source track, in objects of whole TS pac
 gpac -i avgen:dur=60 c=avc:b=5000000:fintra=1:g=25 c=aac:b=128000 -o test60.ts:rate=6000000
 # publisher: a TS file, paced by its PCR (or --ts avgen --ts-dur 120 for a live source, or --ts udp://:PORT)
 python scripts/relay_fec.py pub --ns $NS --gate-file /tmp/gate --ts test60.ts \
-  --source-mapping datagram --repair-mapping datagram --objects 24 --rungs 0.15,0.15,0.15 --keepalive 5 --out run
+  --source-mapping datagram --repair-mapping datagram --rungs 0.15,0.15,0.15 --keepalive 5 --out run
 # subscriber: the TS after FEC and FETCH, to a file (or - for stdout, or udp://host:port)
-python scripts/relay_fec.py sub --ns $NS --objects 24 --rungs 0.15,0.15,0.15 --take 3 --label sub \
+python scripts/relay_fec.py sub --ns $NS --rungs 0.15,0.15,0.15 --take 3 --label sub \
   --duration 80 --ts-out out.ts --out run
 # once the subscriber prints SUBSCRIBED: touch /tmp/gate on the publisher; at the end
 cmp out.ts test60.ts
 ```
 
 - A TS file is carried unmodified: the output is byte-identical to the input when nothing is lost for good. `--ts-psi-each-group` starts each group with copies of the last PAT and PMT, so a joiner can decode at once: `insert` adds them (2 packets per group); `replace` puts them in place of null packets near the group start, keeping the rate and every PCR's position. Both are off by default for a file or a URL source; `insert` is the default for `avgen`.
+- With `--source-mapping datagram` an object is 5 TS packets (940 B) and exactly one FEC symbol, in blocks of 29 objects; on streams it is 7 packets, with 1,100 B symbols and blocks of 12. `--ts-packets`, `--objects` and `FECMOQ_SYMBOL_SIZE` change them. A repair datagram holds one symbol and the size of every object, in at most 1,152 B: when the 188 × packets symbol doesn't fit with what was given (6 packets, more than 11 objects), the symbol size is 1,100 B, and the block 12 objects unless given.
+- The subscriber takes the block length and the symbol size from the publisher's catalog; its own `--objects` and `FECMOQ_SYMBOL_SIZE`, if set, win.
 - `--source-mapping datagram` (source objects as datagrams, FEC + FETCH) gives the lowest lateness under random loss; `group` (a stream per group) is the choice for bursty loss with a long window.
 - A group's length reaches the subscriber from its `END_OF_GROUP` status object, or from a repair header. With neither, it asks the relay for the rest of the group rather than guessing where the group ended.
 - A publisher whose relay session dies stops and exits with status 4 (`SESSION-DEAD`) instead of queueing; `--keepalive` (5 s by default; 0 turns it off) keeps a session up while it waits for the gate.

@@ -483,6 +483,9 @@ def subscribe_handler(serve):
     return on_subscribe
 
 
+DEFAULT_OBJECTS = 12      # --objects, except for MPEG-TS (fecmoq.ts.source_sizes, the catalog)
+
+
 async def run_pub(a):
     """Announce the namespace, then serve each upstream SUBSCRIBE from the relay
     with ONE session-level handler that dispatches on track name -- the same shape
@@ -503,8 +506,10 @@ async def run_pub(a):
     if a.pace_source and a.source_mapping != "datagram":
         sys.exit("--pace-source paces datagram source symbols: it needs --source-mapping datagram")
     ts_src = getattr(a, "ts", None)
+    if a.objects is None and not ts_src:
+        a.objects = DEFAULT_OBJECTS
     if ts_src:
-        # MPEG-TS: GPAC in-process, objects of 7 TS packets, a group per
+        # MPEG-TS: GPAC in-process, objects of whole TS packets, a group per
         # random access point, FEC blocks of --objects consecutive objects of a group
         from fecmoq.ts import catalog_json as ts_catalog_json
         from fecmoq.ts_moq import TsSchedule, gpac_ts_reader, gpac_version
@@ -514,11 +519,12 @@ async def run_pub(a):
                      "datagram (--source-mapping datagram), repair as datagrams with global ids, "
                      "no mirror")
         # Datagram source: each object is one object datagram, so it must fit aiomoqt's
-        # datagram payload ceiling (1,152 B): 6 TS packets (1,128 B), not the 7 (1,316 B) of
-        # stream source. Still whole TS packets, as msfts 5.1 asks; msfts doesn't fix how many.
+        # datagram payload ceiling (1,152 B): at most 6 TS packets (1,128 B), not the 7 (1,316 B)
+        # of stream source. Still whole TS packets, as msfts 5.1 asks; msfts doesn't fix how many.
+        from fecmoq.ts import source_sizes
         from fecmoq.wire import DATAGRAM_MAX_PAYLOAD
-        if a.ts_packets is None:
-            a.ts_packets = DATAGRAM_MAX_PAYLOAD // 188 if a.source_mapping == "datagram" else 7
+        a.ts_packets, a.objects, ts_symbol = source_sizes(
+            a.source_mapping == "datagram", a.ts_packets, a.objects, fsym.explicit_symbol_size())
         if a.source_mapping == "datagram" and 188 * a.ts_packets > DATAGRAM_MAX_PAYLOAD:
             sys.exit(f"--ts-packets {a.ts_packets}: {188 * a.ts_packets} B objects are over the "
                      f"{DATAGRAM_MAX_PAYLOAD} B datagram ceiling; at most {DATAGRAM_MAX_PAYLOAD // 188}")
@@ -545,10 +551,10 @@ async def run_pub(a):
                               nominal_rate_bps=a.ts_rate, pace=not live,
                               drop_until_rap="://" in ts_src, psi_each_group=a.ts_psi_each_group,
                               psi_null_window=a.ts_psi_null_window, log=say,
-                              packets_per_object=a.ts_packets)
+                              packets_per_object=a.ts_packets, symbol_size=ts_symbol)
         say(f"TS source {ts_src} "
             f"{f'via GPAC {gpac_version()} (Python bindings, in-process); live' if live else 'file, read as is and paced by PCR'}; blocks of {a.objects} objects of "
-            f"{a.ts_packets} TS packets; source {a.source_mapping}")
+            f"{a.ts_packets} TS packets, {ts_symbol} B symbols; source {a.source_mapping}")
         if not live:
             # read a piece at a time and paced by PCR (TsSchedule.feed_file): a long
             # recording can be larger than memory
@@ -570,7 +576,7 @@ async def run_pub(a):
         else:
             pcr_pid = None
         catalog = ts_catalog_json(source=SOURCE_TRACK, rungs=a.rungs, block_objects=a.objects,
-                                  symbol_size=fsym.SYMBOL_SIZE, mux_rate=a.ts_rate,
+                                  symbol_size=schedule.symbol_size, mux_rate=a.ts_rate,
                                   pcr_pid=pcr_pid, object_stride=fmoq.OBJECT_STRIDE,
                                   scte35_pids=finfo["scte35_pids"] if not live else (),
                                   coder=schedule.coder)
@@ -945,7 +951,7 @@ async def run_pub(a):
                              repair_mapping=a.repair_mapping, mirror_mapping=a.mirror_mapping,
                              repair_catch_up=a.repair_catch_up, repair_ids=a.repair_ids,
                              repair_eog=a.repair_eog, spread_source=a.spread_source, upstream=up,
-                             symbol_size=fsym.SYMBOL_SIZE, pace_repair=a.pace_repair,
+                             symbol_size=schedule.symbol_size, pace_repair=a.pace_repair,
                              prio_src=a.prio_src, prio_rep=a.prio_rep,
                              send_times=a.send_times, send_times_keep=a.send_times_keep,
                              cc=a.cc,
@@ -978,6 +984,9 @@ def arrival_mode(msg, subgroup_id):
     by_type = "datagram" if "Datagram" in type(msg).__name__ else "stream"
     by_sgid = "datagram" if subgroup_id is None else "stream"
     return by_type, by_type == by_sgid
+
+
+CATALOG_WAIT_S = 5.0      # --ts-out: more than two of the publisher's --catalog-interval
 
 
 async def run_sub(a):
@@ -1013,11 +1022,36 @@ async def run_sub(a):
 
     reasm = tsout = None
     if getattr(a, "ts_out", ""):
-        from fecmoq.ts import TsOutput, TsReassembler
+        # The block length and the symbol size are the publisher's: they come from its catalog,
+        # unless --objects or FECMOQ_SYMBOL_SIZE is given
+        from fecmoq.ts import TsOutput, TsReassembler, catalog_fec
         reasm = TsReassembler(a.objects, window=a.ts_window, fetch=a.ts_fetch,
                               fetch_wait=a.ts_fetch_wait, stride=fmoq.OBJECT_STRIDE,
-                              tail_probe=a.ts_tail_probe, tail_wait=a.ts_tail_wait)
+                              tail_probe=a.ts_tail_probe, tail_wait=a.ts_tail_wait,
+                              symbol_size=fsym.explicit_symbol_size(), log=say)
         tsout = TsOutput(a.ts_out)
+    elif a.objects is None:
+        a.objects = DEFAULT_OBJECTS
+    catalog_seen = False
+
+    def on_catalog(msg, *_rest, **_kw):
+        nonlocal catalog_seen
+        if catalog_seen or getattr(msg, "status", ObjectStatus.NORMAL) != ObjectStatus.NORMAL:
+            return
+        try:
+            n, size = catalog_fec(bytes(msg.payload), SOURCE_TRACK)
+        except ValueError as exc:
+            say(f"TS-CATALOG not used: {exc}")
+            return
+        catalog_seen = True
+        reasm.configure(n, size)
+        say(f"TS-CATALOG blocks of {n} objects, {size} B symbols; using {reasm.n} and "
+            f"{reasm.symbol_size or 'the size of the repair symbols'}"
+            f"{'' if (reasm.n, reasm.symbol_size) == (n, size) else ' (set explicitly here)'}")
+
+    def no_catalog(why):
+        reasm.configure(DEFAULT_OBJECTS)
+        say(f"TS-CATALOG {why}: using blocks of {reasm.n} objects")
 
     def make_cb(track):
         def cb(msg, consumed, now, group_id, subgroup_id=None):
@@ -1141,6 +1175,15 @@ async def run_sub(a):
                 f"content_exists={sub_requests[-1]['content_exists']} largest={sub_requests[-1]['largest']}")
             return ok
         session.subscribe = subscribe_and_note
+        if reasm is not None:
+            # First, so that its answer is normally here before any data; what comes earlier is
+            # kept until it is. Not one of `tracks`: it is no part of the measured arrivals.
+            cat = SubscribedTrack(session, namespace=a.ns, trackname="catalog",
+                                  on_object=on_catalog)
+            try:
+                await cat.subscribe(timeout=a.subscribe_timeout, priority=a.prio_src)
+            except Exception as exc:            # noqa: BLE001  a publisher without a catalog
+                say(f"TS-CATALOG not subscribed: {exc!r}")
         # Repair rungs first, so no early repair datagram beats its handler.
         for n in names:
             is_src = n == a.source_track
@@ -1164,7 +1207,8 @@ async def run_sub(a):
             #         GRACE s, or (a missing tail) GRACE s after the next block's first
             #         symbol; clean once complete. Independent of the emission timing.
             GRACE, QUIET = 0.15, 10
-            due = GRACE + a.spread_source * a.gap * (a.objects - 1) / a.objects
+            n_obj = a.objects or DEFAULT_OBJECTS
+            due = GRACE + a.spread_source * a.gap * (n_obj - 1) / n_obj
             judged, on, subs, since = {}, False, [], None
             while True:
                 now = time.monotonic()
@@ -1272,6 +1316,9 @@ async def run_sub(a):
             probes = []
             async def ts_pump():
                 while True:
+                    if reasm.n is None and first_t is not None \
+                            and time.monotonic() - first_t > CATALOG_WAIT_S:
+                        no_catalog(f"none {CATALOG_WAIT_S:g} s after the first object")
                     reasm.poll(time.monotonic(), tsout.write)
                     for g, o0, o1 in reasm.want_fetch():
                         try:
@@ -1332,6 +1379,9 @@ async def run_sub(a):
             ts_task.cancel()
             for t in probes:
                 t.cancel()
+            if reasm.n is None:
+                no_catalog("none by the end of the run")
+            a.objects = reasm.n
             reasm.poll(time.monotonic(), tsout.write, final=True)
             ends = [x for x in track_status if x[1] is not None]
             if ends:
@@ -1918,7 +1968,9 @@ def main():
         q.add_argument("--blocks", type=int, default=10)
         q.add_argument("--warmup", type=int, default=0,
                        help="unmeasured blocks sent before the measured ones (groups 0..warmup-1)")
-        q.add_argument("--objects", type=int, default=12)
+        q.add_argument("--objects", type=int, default=None,
+                       help=f"objects per FEC block (default {DEFAULT_OBJECTS}; pub --ts with "
+                            f"--source-mapping datagram: 29; sub --ts-out: from the catalog)")
         q.add_argument("--gop", type=int, default=0,
                        help="0: an I-frame-sized object leads every block (block = GOP). N > 0: "
                             "one media timeline, an I-frame every N objects of the stream, cut "
@@ -1964,8 +2016,10 @@ def main():
                    help="--pub-sample: lanes only until a send lane holds BYTES (queued + held by "
                         "the transport), then picoquic too")
     q.add_argument("--ts-packets", type=int, default=None, metavar="N",
-                   help="TS packets per object (default 7; 6 with --source-mapping datagram, the "
-                        "most under the 1,152 B datagram ceiling)")
+                   help="TS packets per object (default 7; 5 with --source-mapping datagram, where "
+                        "6 is the most under the 1,152 B datagram ceiling). With datagrams the FEC "
+                        "symbol size is one object, 188 x N bytes, unless FECMOQ_SYMBOL_SIZE is set "
+                        "or a repair datagram would be too large (then 1,100 B)")
     q.add_argument("--ts-psi-each-group", nargs="?", const="insert", choices=["insert", "replace"],
                    default=None, metavar="insert|replace",
                    help="start every group with copies of the last PAT and PMT (msfts SHOULD; "

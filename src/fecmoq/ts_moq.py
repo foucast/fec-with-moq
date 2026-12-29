@@ -29,21 +29,24 @@ class TsSchedule(BlockSchedule):
     def __init__(self, *, block_objects: int, rung_fracs, nominal_rate_bps: float,
                  pace: bool, drop_until_rap: bool = False, psi_each_group=False,
                  seed: int = 0, packets_per_object: int = 7, psi_null_window: int | None = None,
-                 log=None):
+                 log=None, symbol_size: int | None = None):
         # gap_s: a block's nominal duration; it bounds the wait for a block's source to leave
         # the send buffer (release_after_source) and sizes the FETCH window in blocks
+        # symbol_size: None = the size the other paths use (fecmoq.symbols.SYMBOL_SIZE)
         from .symbols import SYMBOL_SIZE
         from .wire import DATAGRAM_MAX_PAYLOAD
+        if symbol_size is None:
+            symbol_size = SYMBOL_SIZE
         # every repair datagram carries the block's object sizes (fecmoq.wire: 2 + 2 n bytes)
-        if 2 + 2 * block_objects + SYMBOL_SIZE > DATAGRAM_MAX_PAYLOAD:
+        if 2 + 2 * block_objects + symbol_size > DATAGRAM_MAX_PAYLOAD:
             raise ValueError(f"{block_objects} objects per block: a repair object would be "
-                             f"{2 + 2 * block_objects + SYMBOL_SIZE} B, over the "
+                             f"{2 + 2 * block_objects + symbol_size} B, over the "
                              f"{DATAGRAM_MAX_PAYLOAD} B datagram ceiling; at most "
-                             f"{(DATAGRAM_MAX_PAYLOAD - SYMBOL_SIZE - 2) // 2} with "
-                             f"{SYMBOL_SIZE} B symbols")
+                             f"{(DATAGRAM_MAX_PAYLOAD - symbol_size - 2) // 2} with "
+                             f"{symbol_size} B symbols")
         gap_s = block_objects * 188 * packets_per_object * 8 / nominal_rate_bps
         super().__init__(seed=seed, n_blocks=1 << 30, n_objects=block_objects, gap_s=gap_s,
-                         rung_fracs=rung_fracs)
+                         rung_fracs=rung_fracs, symbol_size=symbol_size)
         self.encode_mode = "batch"
         self.tb = TsBlocks(block_objects)
         kw = {} if psi_null_window is None else {"null_window": psi_null_window}
