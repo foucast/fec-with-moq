@@ -180,8 +180,10 @@ test("the catalog's codec 2 with codec 3 datagrams: every datagram is dropped, n
 test("a codec 1 (zfec) block is refused, not decoded", () => {
   const sizes = [700, 900];
   const c = new BlockCollector();
-  c.add(SOURCE_TRACK, 0, 0, packRepairObject(sizes, new Uint8Array(1100), CODEC_ZFEC));
-  c.add(repairTrackName(1), 0, 0, packRepairObject(sizes, new Uint8Array(1100), CODEC_ZFEC));
+  const old = packRepairObject(sizes, new Uint8Array(1100));
+  old[0] = CODEC_ZFEC;
+  c.add(SOURCE_TRACK, 0, 0, old);
+  c.add(repairTrackName(1), 0, 0, old);
   const r = c.decode(0);
   assert.equal(r.status, "lost");
   assert.match(r.status === "lost" ? r.reason : "", /codec 1 has no decoder/);

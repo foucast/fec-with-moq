@@ -1,4 +1,4 @@
-"""Encode/decode time per block for each coder backend (zfec, isal, swif). No network.
+"""Encode/decode time per block for each coder backend (isal, swif). No network.
 
     python scripts/bench_coders.py [--k 131] [--repair 0.45] [--runs 200]
 """
@@ -42,8 +42,8 @@ def available(name: str) -> bool:
         return False
 
 
-# zfec is optional (GPL-2+, not installed by default); swif needs `make -C native all`.
-backends = [b for b in ("zfec", "isal", "swif") if available(b)]
+# swif needs `make -C native all`.
+backends = [b for b in ("isal", "swif") if available(b)]
 
 for b in backends:
     rep = Coder(k, m, b).encode(src)

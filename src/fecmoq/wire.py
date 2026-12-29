@@ -6,9 +6,9 @@ would reveal those sizes are exactly the ones that were lost.
 
   codec:u8 | n_objects:u8 | size[0]:u16 ... size[n-1]:u16 | symbol
 
-The first byte was a format version; it now also records which coder produced the
-symbol: 1 = zfec (byte-identical to every object sent before backends existed),
-2 = ISA-L, 3 = SWIF. Its high bit (0x80) marks the INDEXED form, which carries the symbol's global
+The first byte records which coder produced the symbol: 2 = ISA-L, 3 = SWIF. Id 1 was
+zfec, removed (issue #5); it stays reserved and is refused, so an old object can't be
+decoded as something else. Its high bit (0x80) marks the INDEXED form, which carries the symbol's global
 repair index as u16 after the sizes:
 
   codec|0x80:u8 | n_objects:u8 | size[0]:u16 ... size[n-1]:u16 | index:u16 | symbol
@@ -29,8 +29,8 @@ from __future__ import annotations
 
 import struct
 
-VERSION = 1                       # kept: zfec objects are unchanged on the wire
-CODEC_IDS = {"zfec": 1, "isal": 2, "swif": 3}
+CODEC_IDS = {"isal": 2, "swif": 3}
+CODEC_ZFEC = 1                    # reserved: never reuse this id for another coder
 CODEC_NAMES = {v: k for k, v in CODEC_IDS.items()}
 DATAGRAM_MAX_PAYLOAD = 1152   # aiomoqt loopback_bench: "max ~1152B payload at 1200B frame ceiling"
 
@@ -60,6 +60,8 @@ def pack_repair(object_sizes, symbol: bytes, codec: str | None = None,
 def repair_codec(payload: bytes) -> str:
     """Which coder produced this repair object."""
     cid = payload[0] & ~INDEXED
+    if cid == CODEC_ZFEC:
+        raise ValueError("repair codec id 1 (zfec) is no longer supported: it is reserved")
     if cid not in CODEC_NAMES:
         raise ValueError(f"unknown repair codec id {cid}")
     return CODEC_NAMES[cid]

@@ -69,13 +69,6 @@ def test_isal_batch_mode(monkeypatch):
     assert 0 in sch.encode_s
 
 
-def test_zfec_stays_batch(monkeypatch):
-    sch = _schedule(monkeypatch, "zfec")
-    assert (sch.coder, sch.encode_mode) == ("zfec", "batch")
-    with pytest.raises(ValueError):
-        _schedule(monkeypatch, "zfec", "incremental")
-
-
 def test_swif_stays_batch(monkeypatch):
     sch = _schedule(monkeypatch, "swif")
     assert (sch.coder, sch.encode_mode) == ("swif", "batch")
@@ -87,7 +80,7 @@ def test_swif_stays_batch(monkeypatch):
 def test_release_after_source(monkeypatch, policy):
     import asyncio
     monkeypatch.setenv("FECMOQ_REPAIR_AFTER", policy)
-    sch = _schedule(monkeypatch, "zfec")
+    sch = _schedule(monkeypatch, "swif")
     assert sch.repair_after == policy
 
     class _Out:                       # no lanes, nothing queued
@@ -112,7 +105,7 @@ def test_release_out_of_order_wakes_the_rungs(monkeypatch):
     source releases each block in its own task). The rung must still go on, and on to the
     next blocks; it used to wait on block 0's event for good once block KEEP dropped it."""
     import asyncio
-    sch = _schedule(monkeypatch, "zfec")
+    sch = _schedule(monkeypatch, "swif")
     sch.has_source = True
     reached = []
 
@@ -136,4 +129,4 @@ def test_release_out_of_order_wakes_the_rungs(monkeypatch):
 def test_repair_policy_rejects_unknown(monkeypatch):
     monkeypatch.setenv("FECMOQ_REPAIR_AFTER", "whenever")
     with pytest.raises(ValueError):
-        _schedule(monkeypatch, "zfec")
+        _schedule(monkeypatch, "swif")

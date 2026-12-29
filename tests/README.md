@@ -1,6 +1,6 @@
 # tests
 
-Run with `python -m pytest tests/ -q` from the repository root. Tests that need the optional zfec coder skip when it isn't installed.
+Run with `python -m pytest tests/ -q` from the repository root.
 
 Some media-path tests need two local mp4 fixtures:
 

@@ -121,7 +121,7 @@ class BlockSchedule:
       source objects (the behaviour before 2026-10-02); with no encode delay, repair
       datagrams then overtake the block's stream data on the wire and delay it.
     - The block is encoded once, for every rung.
-      batch (zfec, or ISA-L with FECMOQ_ENCODE=batch): encoded the first time any
+      batch (SWIF, or ISA-L with FECMOQ_ENCODE=batch): encoded the first time any
         rung asks, after the source is out; synchronous, so it blocks the event loop
         for its duration.
       incremental (ISA-L, the default when FECMOQ_CODER=isal): parity is updated as

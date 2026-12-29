@@ -7,8 +7,7 @@ requires-python = ">=3.12"
 # installed editable by scripts/setup.sh. Its own deps (aiopquic, certifi,
 # sortedcontainers) come from PyPI automatically.
 # The default coder is ISA-L, loaded from the system library (apt install libisal-dev),
-# so there are no PyPI dependencies. zfec (GPL-2+) is an optional comparison backend
-# and is deliberately not listed: install it yourself if you want it.
+# so there are no PyPI dependencies.
 # The optional SWIF coder is a small C shim built by `make -C native all` (see native/README.md),
 # not a PyPI package.
 dependencies = []

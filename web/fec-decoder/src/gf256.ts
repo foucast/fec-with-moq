@@ -1,4 +1,4 @@
-// GF(2^8) with the polynomial x^8 + x^4 + x^3 + x^2 + 1 (0x11d), the field ISA-L and zfec use.
+// GF(2^8) with the polynomial x^8 + x^4 + x^3 + x^2 + 1 (0x11d), the field ISA-L and SWiF use.
 
 export const POLY = 0x11d;
 

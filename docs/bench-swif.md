@@ -15,7 +15,7 @@ this machine.
   `vendor/swif-codec`.
 - ISA-L: `libisal.so.2` 2.31.1 (Ubuntu package `libisal2`, unpacked locally and loaded with
   `LD_LIBRARY_PATH`).
-- `zfec` not installed, so not measured.
+- `zfec` not installed, so not measured (that backend has since been removed).
 
 ## Commands
 
