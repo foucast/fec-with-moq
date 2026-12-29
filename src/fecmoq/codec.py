@@ -1,4 +1,4 @@
-"""Erasure-coder interface, with three selectable backends.
+"""Erasure-coder interface, with two selectable backends.
 
 Everything else talks to `Coder`, never to a library directly, so backends can be
 swapped or compared side by side.
@@ -6,9 +6,6 @@ swapped or compared side by side.
   isal  -- Intel ISA-L Reed-Solomon (Cauchy matrix), SIMD-accelerated, BSD-3.
            The default. Needs the system library: `apt install libisal-dev` (or
            libisal2). Also offers incremental encoding (IsalIncrementalEncoder).
-  zfec  -- table-lookup Reed-Solomon (Vandermonde-based), the original prototype
-           coder: no SIMD, slow at large m. Optional and NOT installed by default:
-           zfec is GPL-2+. `pip install zfec` yourself if you want to compare.
   swif  -- SWIF RLC over GF(2^8), no SIMD, via a local C shim (`native/libfecmoq_swif.so`).
            Unlike RS, this backend is not MDS: with exactly e repair symbols for e
            erasures, decode can fail on a singular system and returns None.
@@ -26,9 +23,12 @@ source plus repair, near 280KB.
 
 Interchangeability, required by the ladder, holds for both: repair symbol j is
 byte-identical whatever total m the publisher generated, so a subscriber on any
-subset of rungs decodes without knowing how many rungs exist. For zfec this was
-verified on 2026-09-27; for ISA-L it follows from the Cauchy construction (row j
-depends only on j and k) and is covered by tests/test_codec_backends.py.
+subset of rungs decodes without knowing how many rungs exist. For ISA-L it follows
+from the Cauchy construction (row j depends only on j and k);
+tests/test_codec_backends.py covers both.
+
+The first coder, zfec, was removed (issue #5). Its codec id 1 stays reserved on the
+wire and is refused (fecmoq.wire).
 """
 from __future__ import annotations
 
@@ -38,7 +38,7 @@ import functools
 import os
 
 MAX_N = 256
-BACKENDS = ("zfec", "isal", "swif")
+BACKENDS = ("isal", "swif")
 
 
 def default_backend() -> str:
@@ -52,41 +52,6 @@ def _check(k: int, m: int) -> None:
     # Keep k + m <= 256: repair object ids carry a one-byte lane index per block.
     if k < 1 or m < 0 or k + m > MAX_N:
         raise ValueError(f"need 1 <= k and k + m <= {MAX_N}; got k={k}, m={m}")
-
-
-# --------------------------------------------------------------------------- zfec
-def _zfec():
-    try:
-        import zfec
-    except ImportError as e:
-        raise RuntimeError("the zfec backend is optional and not installed (pip install zfec; GPL-2+)") from e
-    return zfec
-
-
-class ZfecCoder:
-    name = "zfec"
-
-    def __init__(self, k: int, m: int):
-        _check(k, m)
-        self.k, self.m = k, m
-
-    def encode(self, source: list[bytes]) -> list[bytes]:
-        """Return the m repair symbols. Systematic: source symbols are sent as-is."""
-        if len(source) != self.k:
-            raise ValueError("need exactly k source symbols")
-        if self.m == 0:
-            return []
-        zfec = _zfec()
-        shares = zfec.Encoder(self.k, self.k + self.m).encode(source)
-        return [bytes(s) for s in shares[self.k:]]
-
-    def decode(self, available: dict[int, bytes]) -> list[bytes] | None:
-        """available: symbol index (0..k+m-1) -> bytes. Returns k source symbols, or None."""
-        if len(available) < self.k:
-            return None
-        idx = sorted(available)[: self.k]
-        out = _zfec().Decoder(self.k, MAX_N).decode([available[i] for i in idx], idx)
-        return [bytes(b) for b in out]
 
 
 # --------------------------------------------------------------------------- ISA-L
@@ -377,7 +342,7 @@ class SwifIncrementalEncoder:
 
 
 # --------------------------------------------------------------------------- facade
-_IMPL = {"zfec": ZfecCoder, "isal": IsalCoder, "swif": SwifCoder}
+_IMPL = {"isal": IsalCoder, "swif": SwifCoder}
 
 
 def Coder(k: int, m: int, backend: str | None = None):

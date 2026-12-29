@@ -33,12 +33,19 @@ test("round trip: parseRepairObject(packRepairObject(x)) equals x", () => {
   const xs = [
     { codec: CODEC_ISAL, indexed: false, sizes: [47831, 6569, 1], index: null, symbol },
     { codec: CODEC_ISAL, indexed: true, sizes: [1100], index: 56, symbol },
-    { codec: CODEC_ZFEC, indexed: true, sizes: [0xffff, 0], index: 0xffff, symbol: symbol.subarray(0, 10) },
+    { codec: CODEC_ISAL, indexed: true, sizes: [0xffff, 0], index: 0xffff, symbol: symbol.subarray(0, 10) },
     { codec: CODEC_ISAL, indexed: false, sizes: [], index: null, symbol: new Uint8Array(0) },
     { codec: CODEC_SWIF, indexed: false, sizes: [47831, 6569, 1], index: null, symbol },
     { codec: CODEC_SWIF, indexed: true, sizes: [1100], index: 0xffff, symbol },
   ];
   for (const x of xs) assert.deepEqual(parseRepairObject(packRepairObject(x.sizes, x.symbol, x.codec, x.index)), x);
+});
+
+test("codec 1 (the removed zfec coder) is reserved: it parses, to be named and refused, but isn't written", () => {
+  const p = packRepairObject([1100], new Uint8Array(1100), CODEC_ISAL, 5);
+  p[0] = CODEC_ZFEC | INDEXED;
+  assert.equal(parseRepairObject(p).codec, CODEC_ZFEC);
+  assert.throws(() => packRepairObject([1100], new Uint8Array(1100), CODEC_ZFEC), /codec id 1 \(zfec\) is reserved/);
 });
 
 test("bad input throws RangeError", () => {

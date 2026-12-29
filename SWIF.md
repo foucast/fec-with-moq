@@ -10,7 +10,7 @@ copied swif-codec sources by a git submodule.
 
 Division of work agreed with the maintainer (Marc Fiuczynski):
 
-1. **Emmanuel Lochin**: swif-codec as a third coder (`zfec`, `isal`, `swif`) in the Python
+1. **Emmanuel Lochin**: swif-codec as a third coder (`zfec`, since removed, `isal`, `swif`) in the Python
    publisher and receiver. This file covers that part.
 2. **Ismael**: SWiF in TypeScript (encoder for the TypeScript publisher, decoder for the browser),
    checked against the Python coder, then SWiF versus Reed-Solomon runs on his moqx testbed with
@@ -124,7 +124,7 @@ locally, ffmpeg for the mp4 fixtures, Docker for part B.
 | Level | Command | Result |
 |---|---|---|
 | C shim, ASan and UBSan, leak detection | `make -C native test` | passes. Tests: coefficient golden, no zero, prefix property; round trip; round trip with arbitrary key subsets; partial decoding through swif-codec's own decoder; invalid arguments (k = 0, k > 256 or 65535, key 65536, NULL); too few and duplicate keys |
-| Python suite | `bash tests/make_test_mp4.sh`, then `FECMOQ_TEST_MP4=tests/fixtures/gop12.mp4 FECMOQ_TEST_MP4_GOP=tests/fixtures/gop120.mp4 python -m pytest tests -q` with `FECMOQ_CODER=isal` and with `FECMOQ_CODER=swif` | 293 passed, 18 skipped in both runs; the skipped ones are the optional `zfec` backend |
+| Python suite | `bash tests/make_test_mp4.sh`, then `FECMOQ_TEST_MP4=tests/fixtures/gop12.mp4 FECMOQ_TEST_MP4_GOP=tests/fixtures/gop120.mp4 python -m pytest tests -q` with `FECMOQ_CODER=isal` and with `FECMOQ_CODER=swif` | 293 passed, 18 skipped in both runs; the skipped ones are the optional `zfec` backend, since removed |
 | ISA-L unchanged | repair bytes and TS catalog hashed at `HEAD` and now; `fec_encoder_vectors.py --codec isal` compared to the committed file | identical |
 | Vector generators | `fec_vectors.py --codec swif`, `fec_encoder_vectors.py --codec swif` run twice | deterministic, identical to the committed files. `fec_swif_vectors.py` differs, see 5.3 |
 | Python against TypeScript (first-pass TS) | 300 random blocks, random repair-key subsets, Python decision against TS decision | 300 of 300 agree, 0 wrong output |

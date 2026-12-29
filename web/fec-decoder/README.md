@@ -28,7 +28,7 @@ building.
   big-endian; codec 2 = ISA-L, codec 3 = the RFC 8681 code in this format, without RFC 8681's Repair
   FEC Payload ID (`src/wire.ts`). Source symbols sent as datagrams
   use the same format with the block's codec. The codes produce different repair bytes, so a block is
-  decoded only with the code its repair objects name; zfec objects (codec 1), unknown ids and a block
+  decoded only with the code its repair objects name; objects of the removed zfec coder (codec 1, reserved), unknown ids and a block
   that mixes codecs are refused.
 - Decoding solves only for the e erased source symbols: syndrome = repair + C[R, known]·known, then
   missing = C[R, missing]⁻¹·syndrome. Codec 2 takes the e lowest-indexed repair symbols received; any
@@ -70,7 +70,7 @@ const enc = new IncrementalEncoder(k, m, 1100);      // parity as each source sy
 enc.add(i, symbol);                                  // any order; then enc.repair()
 ```
 
-`packRepairObject(sizes, symbol, codec = CODEC_ISAL, index = null)` (codec 1, 2 or 3) (`src/wire.ts`) is the inverse of `parseRepairObject`: an `index` gives the INDEXED form; bad sizes, index or codec, or more than 1152 B, throw `RangeError`.
+`packRepairObject(sizes, symbol, codec = CODEC_ISAL, index = null)` (codec 2 or 3) (`src/wire.ts`) is the inverse of `parseRepairObject`: an `index` gives the INDEXED form; bad sizes, index or codec, or more than 1152 B, throw `RangeError`.
 
 `src/schedule.ts` is the three-track catalog's block schedule: `rungSlices` (each rung's slice of the global repair indices, round(k × fraction) half to even, at least one), `address` and `repairAddress` (a symbol's group and object, `blocksPerGroup` blocks per group, object q × 256 + j), and the GOP cut as `cutBlocks`. `sourceObjects(b, objects, bpg, codec = 2)` and `repairObjects(b, slice, sizes, repair, bpg, codec = 2)` give each datagram's group, object, group start and payload, with the code's codec on every one. Checked against `test/schedule-vectors.json` and Playa's `locate()`.
 

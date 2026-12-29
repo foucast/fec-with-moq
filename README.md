@@ -61,7 +61,7 @@ Through a relay, the tools default to OpenMoQ's public relays, `moqt://lb.moqx.a
 
 Tested on Ubuntu 24.04. If it doesn't work on your system, please open an issue, and if you can fix it, send a pull request from your fork.
 
-The coder is ISA-L (Cauchy Reed–Solomon). An older zfec backend is kept as an optional comparison; it isn't installed by default because zfec is GPL-2+.
+The coder is ISA-L (Cauchy Reed–Solomon).
 
 ## SWIF backend (experimental)
 

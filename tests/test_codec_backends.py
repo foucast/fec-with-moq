@@ -7,14 +7,8 @@ import random
 import pytest
 
 from fecmoq.codec import Coder, IsalCoder, IsalIncrementalEncoder, SwifCoder, SwifIncrementalEncoder
-from fecmoq.wire import pack_repair, repair_codec, unpack_repair
+from fecmoq.wire import CODEC_IDS, pack_repair, repair_codec, unpack_repair
 
-try:
-    import zfec  # noqa: F401  -- optional backend (GPL-2+), not installed by default
-    HAVE_ZFEC = True
-except ImportError:
-    HAVE_ZFEC = False
-needs_zfec = pytest.mark.skipif(not HAVE_ZFEC, reason="zfec not installed (optional backend)")
 try:
     ctypes.CDLL(ctypes.util.find_library("isal") or "libisal.so.2")
     HAVE_ISAL = True
@@ -28,8 +22,7 @@ try:
 except Exception:
     HAVE_SWIF = False
 needs_swif = pytest.mark.skipif(not HAVE_SWIF, reason="SWIF shim not available")
-BACKENDS = [pytest.param("zfec", marks=needs_zfec), pytest.param("isal", marks=needs_isal),
-            pytest.param("swif", marks=needs_swif)]
+BACKENDS = [pytest.param("isal", marks=needs_isal), pytest.param("swif", marks=needs_swif)]
 SYM = 1100
 
 
@@ -73,11 +66,12 @@ def test_one_short_fails(backend):
     assert Coder(k, 0, backend).decode(avail) is None
 
 
-@needs_zfec
+@needs_isal
+@needs_swif
 def test_backends_differ_so_wire_must_say_which():
     k = 20
     src = _block(3, k)
-    assert Coder(k, 5, "zfec").encode(src) != Coder(k, 5, "isal").encode(src)
+    assert Coder(k, 5, "swif").encode(src) != Coder(k, 5, "isal").encode(src)
 
 
 @needs_isal
@@ -105,9 +99,23 @@ def test_wire_records_codec_and_rejects_mismatch():
     assert repair_codec(p) == "isal"
     assert unpack_repair(p, expect="isal")[0] == [1000, 2000]
     with pytest.raises(ValueError, match="FECMOQ_CODER"):
-        unpack_repair(p, expect="zfec")
+        unpack_repair(p, expect="swif")
 
 
-def test_zfec_wire_unchanged():
-    """zfec objects keep codec byte 1 == the original VERSION byte."""
-    assert pack_repair([1000], b"y" * SYM, codec="zfec")[0] == 1
+@pytest.mark.parametrize("flag", [0, 0x80])
+def test_codec_id_1_is_reserved_and_refused(flag):
+    """Id 1 was zfec: an old object must not be decoded with another coder."""
+    assert 1 not in CODEC_IDS.values()
+    p = pack_repair([1000], b"y" * SYM, codec="isal", index=5 if flag else None)
+    old = bytes([1 | flag]) + p[1:]
+    for read in (repair_codec, unpack_repair, lambda q: unpack_repair(q, expect="isal")):
+        with pytest.raises(ValueError, match=r"codec id 1 \(zfec\) is no longer supported"):
+            read(old)
+
+
+def test_removed_zfec_backend_names_the_coders_available(monkeypatch):
+    with pytest.raises(ValueError, match="isal.*swif"):
+        Coder(4, 2, "zfec")
+    monkeypatch.setenv("FECMOQ_CODER", "zfec")
+    with pytest.raises(ValueError, match="FECMOQ_CODER='zfec'.*isal.*swif"):
+        Coder(4, 2)

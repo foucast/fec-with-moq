@@ -128,7 +128,7 @@ test("decodeBlock: a codec 1 (zfec) block is refused, not decoded", () => {
   // The vectors are generated from the Python reference implementation (fecmoq) by scripts/fec_vectors.py (foucast/fec-with-moq 58c72d1).
   const b = swif[0];
   const { block } = input(b, [0], [0, 1, 2]);
-  const zfec = new Map([...block.repair].map(([j, p]) => [j, packRepairObject(b.sizes, parseRepairObject(p).symbol, CODEC_ZFEC)]));
+  const zfec = new Map([...block.repair].map(([j, p]) => [j, Uint8Array.of(CODEC_ZFEC, ...p.subarray(1))]));
   const r = decodeBlock({ ...block, repair: zfec });
   assert.equal(r.ok, false);
   assert.match(r.ok ? "" : r.reason, /codec 1 has no decoder/);

@@ -163,7 +163,7 @@ def test_blocks_within_groups():
 
 def _publish(data, n=4, rung=0.5, per_object=7):
     """(source objects [(g, o, payload)], repair [(g, obj, payload)], END_OF_GROUP marks)
-    as the publisher would send them, with ISA-L/zfec repair at `rung` of each block."""
+    as the publisher would send them, with ISA-L or SWIF repair at `rung` of each block."""
     from fecmoq.codec import Coder, default_backend
     from fecmoq.moq import OBJECT_STRIDE, rung_slices
     from fecmoq.symbols import SPAN, layout_block, to_symbols
