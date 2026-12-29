@@ -691,7 +691,13 @@ async def run_pub(a):
         # header and object datagram. aiomoqt 0.11.1 only signals it; it does not
         # map it to QUIC stream priority on this side.
         track.priority = prio
-        ok = session.subscribe_ok(request_msg=msg)
+        # The Largest Object: the last one this track has sent, nothing if it has sent none. Without
+        # it a relay with no cache refuses a joining FETCH ("No objects published for track").
+        # Not the FETCH server's largest: a rung first subscribed mid-run starts AT the latest
+        # block, which that already counts, and a relay may drop objects up to the Largest Object.
+        largest = {} if track._largest is None else dict(
+            content_exists=1, largest_group_id=track._largest[0], largest_object_id=track._largest[1])
+        ok = session.subscribe_ok(request_msg=msg, **largest)
         alias_name[ok.track_alias] = name
         sub_prio = getattr(msg, "priority", None)
         ft = getattr(msg, "filter_type", None)
