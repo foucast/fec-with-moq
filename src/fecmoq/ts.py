@@ -532,6 +532,48 @@ def catalog_json(*, source: str, rungs: list[float], block_objects: int, symbol_
                        "tracks": tracks}).encode()
 
 
+def source_sizes(datagram: bool, ts_packets: int | None = None, objects: int | None = None,
+                 symbol_size: int | None = None) -> tuple[int, int, int]:
+    """(TS packets per object, objects per FEC block, symbol size) a TS publisher uses. None =
+    not given on the command line or in the environment; what is given is kept.
+
+    One object per datagram: an object is exactly one symbol, so a lost object costs one repair
+    symbol instead of two -- 5 packets (940 B), 29 objects (about 36 ms at 6 Mb/s). A repair
+    datagram also carries the size of every object, so not every explicit value leaves room for
+    the other defaults (6 packets: 1,128 B symbols, 11 objects at most). Then the values not
+    given are those used on streams, 1,100 B symbols and 12 objects.
+
+    On streams: 7 packets, 12 objects, the symbol size of the other sources."""
+    from .symbols import SYMBOL_SIZE
+    from .wire import DATAGRAM_MAX_PAYLOAD
+    if not datagram:
+        return (7 if ts_packets is None else ts_packets, 12 if objects is None else objects,
+                SYMBOL_SIZE if symbol_size is None else symbol_size)
+    packets = 5 if ts_packets is None else ts_packets
+    size = TS_PACKET * packets if symbol_size is None else symbol_size
+    n = 29 if objects is None else objects
+    if 2 + 2 * n + size > DATAGRAM_MAX_PAYLOAD:
+        if symbol_size is None:
+            size = min(size, SYMBOL_SIZE)
+        if objects is None:
+            n = 12
+    return packets, n, size
+
+
+def catalog_fec(catalog: bytes, source: str) -> tuple[int | None, int | None]:
+    """(objects per block, symbol size) of the source track in a TS catalog; None for what it
+    doesn't say. Raises ValueError when the bytes are no catalog with that track."""
+    try:
+        track = next(t for t in json.loads(catalog)["tracks"] if t.get("name") == source)
+        fec = track.get("x-fec") or {}
+        got = fec.get("blockObjects"), fec.get("symbolSize")
+    except (KeyError, TypeError, AttributeError, StopIteration) as e:
+        raise ValueError(f"no track {source!r} in the catalog") from e
+    if any(v is not None and (type(v) is not int or v < 1) for v in got):
+        raise ValueError(f"catalog: blockObjects {got[0]!r}, symbolSize {got[1]!r}")
+    return got
+
+
 # ------------------------------------------------------------------ receiver side
 
 @dataclass
@@ -566,10 +608,14 @@ class TsReassembler:
     the group's length. Whatever the output never reached is counted on the way out --
     exactly where the length is known, else as an estimate (stats lost_tail_est)."""
 
-    def __init__(self, block_objects: int, *, window: float = 0.5, fetch: bool = False,
+    # block_objects None: not known yet (it comes from the catalog). Arrivals are kept, with their
+    # times, until configure() gives it. symbol_size None: the length of the repair symbols.
+    def __init__(self, block_objects: int | None, *, window: float = 0.5, fetch: bool = False,
                  fetch_wait: float = 0.5, stride: int = 256, codec: str | None = None,
                  group_end_grace: float = 0.05, tail_probe: bool = True,
-                 tail_wait: float | None = None):
+                 tail_wait: float | None = None, symbol_size: int | None = None, log=None):
+        self.symbol_size, self.log = symbol_size, log
+        self._early: list[tuple] = []            # (method, arguments) before configure()
         self.n, self.window, self.fetch, self.fetch_wait = block_objects, window, fetch, fetch_wait
         # A group's last block can be full (block_objects objects), and a stream per object
         # carries no END_OF_GROUP: once a later group has started and nothing of the next block
@@ -582,7 +628,8 @@ class TsReassembler:
         self.stats = dict(objects_out=0, direct=0, fec=0, fetched=0, lost=0, late=0,
                           blocks_out=0, blocks_decoded=0, blocks_with_loss=0, fetch_requests=0,
                           groups_skipped=0, bytes_out=0, tail_probes=0, tail_probes_short=0,
-                          tail_probes_unanswered=0, lost_tail_est=0, groups_tail_unknown=0)
+                          tail_probes_unanswered=0, lost_tail_est=0, groups_tail_unknown=0,
+                          repair_wrong_size=0)
         self.lost: list[tuple[int, int]] = []    # (group, object) skipped
         self._fetch_q: list[tuple[int, int, int]] = []   # (group, first object, end object excl.)
         self.max_hold_s = 0.0
@@ -605,6 +652,17 @@ class TsReassembler:
         self._tail_counted: set[int] = set()     # groups whose tail has been accounted for
 
     # -- input -------------------------------------------------------------
+    def configure(self, block_objects: int | None = None, symbol_size: int | None = None) -> None:
+        """What the catalog says. Fills in only what wasn't given before, then takes in the
+        arrivals kept so far."""
+        if self.symbol_size is None:
+            self.symbol_size = symbol_size
+        if self.n is None and block_objects is not None:
+            self.n = block_objects
+            early, self._early = self._early, []
+            for method, args in early:
+                method(*args)
+
     def _blk(self, key, t) -> _RxBlock:
         b = self.blocks.get(key)
         if b is None:
@@ -617,6 +675,9 @@ class TsReassembler:
         return self.cursor is not None and key < self.cursor
 
     def add_source(self, group: int, obj: int, payload: bytes, t: float, how: str = "direct"):
+        if self.n is None:
+            self._early.append((self.add_source, (group, obj, bytes(payload), t, how)))
+            return
         key = (group, obj // self.n)
         if self._done(key):
             self.stats["late"] += 1
@@ -630,6 +691,9 @@ class TsReassembler:
 
     def add_repair(self, group: int, obj: int, payload: bytes, t: float):
         from .wire import unpack_repair
+        if self.n is None:
+            self._early.append((self.add_repair, (group, obj, bytes(payload), t)))
+            return
         key = (group, obj // self.stride)
         if self._done(key):
             return
@@ -643,6 +707,9 @@ class TsReassembler:
 
     def end_of_group(self, group: int, end_object: int, t: float | None = None) -> None:
         """An END_OF_GROUP status at object id end_object: the group has end_object objects."""
+        if self.n is None:
+            self._early.append((self.end_of_group, (group, end_object, t)))
+            return
         self.group_len[group] = end_object
         if t is not None:
             self.group_end_t.setdefault(group, t)
@@ -815,15 +882,24 @@ class TsReassembler:
         from .symbols import SPAN, erased_symbols, from_symbols, layout_block, to_symbols
         from .wire import repair_codec, unpack_repair
         k_obj = len(b.sizes)
-        lay = layout_block(b.sizes, SPAN)
+        codec = repair_codec(next(iter(b.rep.values())))
+        repair = {j: unpack_repair(p, expect=codec)[1] for j, p in b.rep.items()}
+        size = self.symbol_size or len(next(iter(repair.values())))
+        lay = layout_block(b.sizes, SPAN, size)
         present = {i: x[0] for i, x in b.src.items() if i < k_obj}
         missing = [i for i in range(k_obj) if i not in present]
         objs = [present.get(i, bytes(b.sizes[i])) for i in range(k_obj)]
         syms = to_symbols(lay, objs)
         avail = {j: s for j, s in enumerate(syms) if j not in erased_symbols(lay, missing)}
-        codec = repair_codec(next(iter(b.rep.values())))
-        for j, p in b.rep.items():
-            avail[lay.k + j] = unpack_repair(p, expect=codec)[1]
+        for j, sym in repair.items():
+            if len(sym) == size:
+                avail[lay.k + j] = sym
+        wrong = {len(sym) for sym in repair.values()} - {size}
+        if wrong:
+            # an explicit size (or the catalog's) isn't the publisher's: say so, don't guess
+            if not self.stats["repair_wrong_size"] and self.log:
+                self.log(f"TS repair symbols of {sorted(wrong)} B, expected {size} B: not used")
+            self.stats["repair_wrong_size"] += 1
         if len(avail) < lay.k:
             return None
         out = Coder(lay.k, 0, codec).decode(avail)

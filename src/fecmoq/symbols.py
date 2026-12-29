@@ -27,7 +27,15 @@ from math import ceil
 # FECMOQ_SYMBOL_SIZE overrides it for an experiment (2026-10-07, datagram-size test through a
 # third-party relay); every role and the analysis must then use the same value (run_demo passes
 # it to all three). Not a default change.
+# MPEG-TS sent as datagrams has its own size (fecmoq.ts.source_sizes); an explicit
+# FECMOQ_SYMBOL_SIZE wins there too.
 SYMBOL_SIZE = int(os.environ.get("FECMOQ_SYMBOL_SIZE", "1100"))
+
+
+def explicit_symbol_size() -> int | None:
+    """FECMOQ_SYMBOL_SIZE if it is set, else None."""
+    v = os.environ.get("FECMOQ_SYMBOL_SIZE")
+    return None if v is None else int(v)
 
 SPAN = "span"
 PAD = "pad"
